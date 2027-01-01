@@ -27,6 +27,8 @@ target_compile_options(
     -Wall
     -Wextra
     -fvisibility=hidden
+    -fstack-protector-strong
+    -D_FORTIFY_SOURCE=2
 )
 
 # 16 KB page-size alignment for Android 15+ / 16+ compatibility

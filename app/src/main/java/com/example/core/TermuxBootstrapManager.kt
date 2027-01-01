@@ -82,6 +82,7 @@ class TermuxBootstrapManager(private val context: Context) {
     suspend fun downloadAndInstall(
         arch: TermuxArch,
         mirrorBaseUrl: String,
+        expectedSha256: String? = null,
         onPhase: (BootstrapPhase) -> Unit,
         onLog: (String) -> Unit,
     ): Result<BootstrapInstallInfo> = withContext(Dispatchers.IO) {
@@ -160,6 +161,19 @@ class TermuxBootstrapManager(private val context: Context) {
                 val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 onLog("[OK] Downloaded ${DeviceSpecs.formatBytes(bytesRead)}")
                 onLog("[SHA256] $sha256")
+                val pinned = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                if (pinned != null) {
+                    if (sha256 != pinned) {
+                        val msg = "SHA-256 mismatch! Expected $pinned but got $sha256"
+                        cacheZipFile.delete()
+                        onLog("[ERR] $msg")
+                        onPhase(BootstrapPhase.Failed(msg))
+                        return@withContext Result.failure(SecurityException(msg))
+                    }
+                    onLog("[OK] SHA-256 verified against pinned checksum.")
+                } else {
+                    onLog("[WARN] No pinned SHA-256 configured for this mirror; digest recorded for audit (verification skipped).")
+                }
 
                 val info = installFromZipFile(
                     zipFile = cacheZipFile,
@@ -345,15 +359,18 @@ class TermuxBootstrapManager(private val context: Context) {
         var lastLinkEmit = 0L
         val targetPrefix = prefixDir.absolutePath
         val targetHome = homeDir.absolutePath
+        var failedLinks = 0
         symlinks.forEachIndexed { idx, (rawTarget, linkPath) ->
             coroutineContext.ensureActive()
             val target = rewriteTermuxPaths(rawTarget, targetPrefix, targetHome)
             if (target != rawTarget) rewrittenLinks++
             val linkFile = File(stagingDir, linkPath)
             val safeLink = !linkPath.startsWith("/") &&
+                !linkPath.contains("..") &&
                 runCatching {
                     val parentCanonical = linkFile.parentFile?.canonicalPath ?: return@runCatching false
-                    parentCanonical.startsWith(canonicalStaging) || parentCanonical == stagingDir.canonicalPath
+                    val stagingCanonical = stagingDir.canonicalPath
+                    parentCanonical == stagingCanonical || parentCanonical.startsWith(canonicalStaging)
                 }.getOrDefault(false) &&
                 runCatching { linkFile.canonicalPath.startsWith(canonicalStaging) }.getOrDefault(false)
             if (safeLink) {
@@ -362,8 +379,16 @@ class TermuxBootstrapManager(private val context: Context) {
                     if (linkFile.exists() || isSymlink(linkFile)) linkFile.delete()
                     Os.symlink(target, linkFile.absolutePath)
                     createdLinks++
-                } catch (_: Throwable) {
-                    // Some filesystems restrict symlinks; continue gracefully
+                } catch (e: Throwable) {
+                    failedLinks++
+                    if (failedLinks <= 5) {
+                        onLog("[WARN] Symlink failed for ${linkPath.removePrefix("./")}: ${e.message ?: e::class.simpleName}")
+                    }
+                }
+            } else {
+                failedLinks++
+                if (failedLinks <= 5) {
+                    onLog("[WARN] Skipped unsafe symlink entry: $linkPath")
                 }
             }
             val now = System.currentTimeMillis()
@@ -379,15 +404,36 @@ class TermuxBootstrapManager(private val context: Context) {
                 lastLinkEmit = now
             }
         }
-        onLog("[OK] Linked $createdLinks / ${symlinks.size} symlinks" + if (rewrittenLinks > 0) " ($rewrittenLinks rewritten)." else ".")
+        val linkSuffix = buildString {
+            if (rewrittenLinks > 0) append(" ($rewrittenLinks rewritten")
+            if (failedLinks > 0) {
+                append(if (rewrittenLinks > 0) ", $failedLinks skipped" else " ($failedLinks skipped")
+            }
+            if (rewrittenLinks > 0 || failedLinks > 0) append(")")
+        }
+        onLog("[OK] Linked $createdLinks / ${symlinks.size} symlinks$linkSuffix.")
 
-        onPhase(BootstrapPhase.Configuring(arch, "Activating PREFIX and rewriting Termux paths…"))
-        if (prefixDir.exists()) {
-            onLog("[INFO] Replacing previous PREFIX directory…")
-            prefixDir.deleteRecursively()
+        onPhase(BootstrapPhase.Configuring(arch, "Activating PREFIX atomically and rewriting Termux paths…"))
+        val backupDir = File(context.filesDir, "usr.bak")
+        if (backupDir.exists()) {
+            backupDir.deleteRecursively()
+        }
+        val hadExistingPrefix = prefixDir.exists()
+        if (hadExistingPrefix) {
+            onLog("[INFO] Moving previous PREFIX to temporary backup for atomic swap…")
+            if (!prefixDir.renameTo(backupDir)) {
+                throw IllegalStateException("Could not back up existing PREFIX directory at ${prefixDir.absolutePath}")
+            }
         }
         if (!stagingDir.renameTo(prefixDir)) {
+            if (hadExistingPrefix && backupDir.exists()) {
+                backupDir.renameTo(prefixDir)
+                onLog("[WARN] Rolled back previous PREFIX after staging swap failed.")
+            }
             throw IllegalStateException("Could not move staged Termux PREFIX into ${prefixDir.absolutePath}")
+        }
+        if (hadExistingPrefix && backupDir.exists()) {
+            backupDir.deleteRecursively()
         }
         tmpDir.mkdirs()
 
@@ -639,21 +685,29 @@ class TermuxBootstrapManager(private val context: Context) {
         }
     }
 
-    fun probeExec(binary: File): Boolean {
+    fun probeExec(binary: File, timeoutSeconds: Long = 5L): Boolean {
+        var process: Process? = null
         return try {
-            val process = ProcessBuilder(binary.absolutePath, "-c", "echo ok")
+            process = ProcessBuilder(binary.absolutePath, "-c", "echo ok")
                 .directory(homeDir)
                 .apply {
                     environment()["PREFIX"] = prefixDir.absolutePath
-                    environment()["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+                    val termuxLib = File(prefixDir, "lib").absolutePath
+                    val existingLd = environment()["LD_LIBRARY_PATH"]
+                    environment()["LD_LIBRARY_PATH"] = if (existingLd.isNullOrBlank()) termuxLib else "$termuxLib:$existingLd"
                     environment()["HOME"] = homeDir.absolutePath
                 }
                 .redirectErrorStream(true)
                 .start()
+            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return false
+            }
             val out = process.inputStream.bufferedReader().readText().trim()
-            val code = process.waitFor()
-            code == 0 && out == "ok"
+            process.exitValue() == 0 && out == "ok"
         } catch (_: Throwable) {
+            process?.destroyForcibly()
             false
         }
     }

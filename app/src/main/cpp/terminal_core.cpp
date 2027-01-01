@@ -4,6 +4,7 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -198,21 +199,28 @@ Java_com_example_core_NativeTerminalBridge_nativeSpawnPty(
     jint cols
 ) {
     if (cmd_j == nullptr) {
-        return make_int_pair(env, -22, -1);
+        return make_int_pair(env, -EINVAL, -1);
     }
     const char* cmd = env->GetStringUTFChars(cmd_j, nullptr);
     if (cmd == nullptr) {
-        return make_int_pair(env, -12, -1);
+        return make_int_pair(env, -ENOMEM, -1);
     }
     const char* cwd = cwd_j != nullptr ? env->GetStringUTFChars(cwd_j, nullptr) : nullptr;
 
     std::vector<std::string> argv_strs = jstring_array_to_vec(env, argv_j);
-    std::vector<std::string> envp_strs = jstring_array_to_vec(env, envp_j);
     std::vector<char*> argv_ptrs = build_cstr_ptrs(argv_strs);
-    std::vector<char*> envp_ptrs = build_cstr_ptrs(envp_strs);
+
+    std::vector<std::string> envp_strs;
+    std::vector<char*> envp_ptrs;
+    char* const* envp_raw = nullptr;
+    if (envp_j != nullptr) {
+        envp_strs = jstring_array_to_vec(env, envp_j);
+        envp_ptrs = build_cstr_ptrs(envp_strs);
+        envp_raw = envp_ptrs.data();
+    }
 
     pid_t pid = -1;
-    int master_fd = tp_pty_spawn(cmd, cwd, argv_ptrs.data(), envp_ptrs.data(), rows, cols, &pid);
+    int master_fd = tp_pty_spawn(cmd, cwd, argv_ptrs.data(), envp_raw, rows, cols, &pid);
 
     if (cwd_j != nullptr && cwd != nullptr) {
         env->ReleaseStringUTFChars(cwd_j, cwd);
@@ -231,7 +239,7 @@ Java_com_example_core_NativeTerminalBridge_nativeReadPty(
     jint max_len
 ) {
     if (master_fd < 0 || buffer_j == nullptr || max_len <= 0) {
-        return -22;
+        return -EINVAL;
     }
     const jsize cap = env->GetArrayLength(buffer_j);
     const jint to_read = (max_len < cap) ? max_len : cap;
@@ -259,7 +267,7 @@ Java_com_example_core_NativeTerminalBridge_nativeWritePty(
     jint len
 ) {
     if (master_fd < 0 || data_j == nullptr || len < 0) {
-        return -22;
+        return -EINVAL;
     }
     if (len == 0) return 0;
     const jsize cap = env->GetArrayLength(data_j);
@@ -267,7 +275,7 @@ Java_com_example_core_NativeTerminalBridge_nativeWritePty(
 
     jbyte* raw = env->GetByteArrayElements(data_j, nullptr);
     if (raw == nullptr) {
-        return -12;
+        return -ENOMEM;
     }
     const ssize_t written = tp_pty_write(
         master_fd,

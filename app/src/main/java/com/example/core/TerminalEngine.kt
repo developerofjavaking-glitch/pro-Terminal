@@ -102,7 +102,7 @@ private class NativePtyTransport(
 
     override fun isAlive(): Boolean {
         if (closed) return false
-        return NativeTerminalBridge.waitForExit(childPid, noHang = true) == -2
+        return NativeTerminalBridge.waitForExit(childPid, noHang = true) == NativeTerminalBridge.PTY_STILL_RUNNING
     }
 
     override fun writeText(text: String) {
@@ -270,10 +270,12 @@ class TerminalEngine(
     ): BuiltinResult {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return BuiltinResult.Output(emptyList())
+        val tokens = tokenizeCommand(trimmed)
+        if (tokens.isEmpty()) return BuiltinResult.Output(emptyList())
+        val cmd = tokens[0]
+        val args = tokens.drop(1)
         val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
-        val cmd = if (firstSpace == -1) trimmed else trimmed.substring(0, firstSpace)
         val rawArg = if (firstSpace == -1) "" else trimmed.substring(firstSpace + 1).trim()
-        val args = if (rawArg.isEmpty()) emptyList() else rawArg.split(Regex("\\s+"))
 
         return when (cmd) {
             "clear", "cls" -> BuiltinResult.Output(emptyList(), clearScreen = true)
@@ -633,7 +635,11 @@ class TerminalEngine(
         env["PATH"] = if (installInfo?.nativeExecSupported == true) "$termuxBin:$existingPath" else "$existingPath:$termuxBin"
 
         if (installInfo != null) {
-            env["LD_LIBRARY_PATH"] = File(bootstrapManager.prefixDir, "lib").absolutePath
+            if (installInfo.nativeExecSupported) {
+                val termuxLib = File(bootstrapManager.prefixDir, "lib").absolutePath
+                val existingLd = env["LD_LIBRARY_PATH"]
+                env["LD_LIBRARY_PATH"] = if (existingLd.isNullOrBlank()) termuxLib else "$termuxLib:$existingLd"
+            }
             val aptConf = File(bootstrapManager.prefixDir, "etc/apt/apt.conf")
             if (aptConf.exists()) env["APT_CONFIG"] = aptConf.absolutePath
             env["DPKG_ADMINDIR"] = File(bootstrapManager.prefixDir, "var/lib/dpkg").absolutePath
@@ -909,20 +915,101 @@ class TerminalEngine(
         return s
     }
 
+    /**
+     * Quote-aware command tokenizer honoring single quotes, double quotes, and backslash escapes.
+     */
+    fun tokenizeCommand(input: String): List<String> {
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var hasToken = false
+        for (ch in input) {
+            when {
+                escaped -> {
+                    current.append(ch)
+                    hasToken = true
+                    escaped = false
+                }
+                ch == '\\' && !inSingle -> {
+                    escaped = true
+                    hasToken = true
+                }
+                ch == '\'' && !inDouble -> {
+                    inSingle = !inSingle
+                    hasToken = true
+                }
+                ch == '"' && !inSingle -> {
+                    inDouble = !inDouble
+                    hasToken = true
+                }
+                ch.isWhitespace() && !inSingle && !inDouble -> {
+                    if (hasToken) {
+                        tokens.add(current.toString())
+                        current.setLength(0)
+                        hasToken = false
+                    }
+                }
+                else -> {
+                    current.append(ch)
+                    hasToken = true
+                }
+            }
+        }
+        if (hasToken) tokens.add(current.toString())
+        return tokens
+    }
+
+    /**
+     * Returns the start index in [input] of the trailing argument token, respecting quotes.
+     */
+    fun findLastTokenStart(input: String): Int {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var tokenStart = 0
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            when {
+                escaped -> escaped = false
+                ch == '\\' && !inSingle -> escaped = true
+                ch == '\'' && !inDouble -> inSingle = !inSingle
+                ch == '"' && !inSingle -> inDouble = !inDouble
+                ch.isWhitespace() && !inSingle && !inDouble -> tokenStart = i + 1
+            }
+            i++
+        }
+        return tokenStart
+    }
+
     fun completeInput(input: String, workingDir: String): List<String> {
         if (input.isBlank()) return emptyList()
-        val lastSpace = input.lastIndexOf(' ')
-        val lastToken = if (lastSpace == -1) input else input.substring(lastSpace + 1)
+        val tokenStart = findLastTokenStart(input)
+        val rawLast = input.substring(tokenStart)
+        val isQuoted = rawLast.startsWith("\"") || rawLast.startsWith("'")
+        val quoteChar = if (isQuoted) rawLast[0] else null
+        val lastToken = rawLast.removePrefix("\"").removePrefix("'")
         if (lastToken.isEmpty()) return emptyList()
 
-        if (lastSpace == -1 && !lastToken.contains("/")) {
+        val matches = if (tokenStart == 0 && !lastToken.contains("/") && !isQuoted) {
             val builtinMatches = builtinCommands.filter {
                 it.startsWith(lastToken, ignoreCase = true) && it != lastToken
             }
             val dirMatches = completePathToken(lastToken, workingDir)
-            return (builtinMatches + dirMatches).distinct().take(10)
+            (builtinMatches + dirMatches).distinct().take(10)
+        } else {
+            completePathToken(lastToken, workingDir)
         }
-        return completePathToken(lastToken, workingDir)
+
+        return matches.map { candidate ->
+            when {
+                quoteChar != null -> "$quoteChar$candidate"
+                candidate.contains(' ') -> "\"$candidate\""
+                else -> candidate
+            }
+        }
     }
 
     private fun completePathToken(lastToken: String, workingDir: String): List<String> {

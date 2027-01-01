@@ -99,16 +99,41 @@ object AnsiParser {
                 }
 
                 val codeStr = match.groupValues[1]
-                val normalizedCodes = codeStr.replace(':', ';')
-                val codes = if (normalizedCodes.isEmpty()) {
-                    listOf(0)
-                } else {
-                    normalizedCodes.split(";").map { it.toIntOrNull() ?: 0 }
+                val rawTokens = if (codeStr.isEmpty()) listOf("0") else codeStr.split(";")
+
+                fun applyExtendedColor(subCodes: List<Int>, isForeground: Boolean) {
+                    val mode = subCodes.getOrNull(1) ?: return
+                    val color = when {
+                        mode == 5 && subCodes.size >= 3 -> xterm256Color(subCodes[2], scheme)
+                        mode == 2 && subCodes.size >= 6 -> Color(
+                            subCodes[3].coerceIn(0, 255),
+                            subCodes[4].coerceIn(0, 255),
+                            subCodes[5].coerceIn(0, 255),
+                        )
+                        mode == 2 && subCodes.size >= 5 -> Color(
+                            subCodes[2].coerceIn(0, 255),
+                            subCodes[3].coerceIn(0, 255),
+                            subCodes[4].coerceIn(0, 255),
+                        )
+                        else -> null
+                    } ?: return
+                    if (isForeground) currentFg = color else currentBg = color
                 }
 
                 var i = 0
-                while (i < codes.size) {
-                    when (val code = codes[i]) {
+                while (i < rawTokens.size) {
+                    val token = rawTokens[i]
+                    if (token.contains(':')) {
+                        val subCodes = token.split(":").map { it.toIntOrNull() ?: 0 }
+                        when (subCodes.firstOrNull()) {
+                            38 -> applyExtendedColor(subCodes, isForeground = true)
+                            48 -> applyExtendedColor(subCodes, isForeground = false)
+                        }
+                        i++
+                        continue
+                    }
+
+                    when (val code = token.toIntOrNull() ?: 0) {
                         0 -> {
                             currentFg = null
                             currentBg = null
@@ -135,42 +160,33 @@ object AnsiParser {
                         29 -> strikethrough = false
                         in 30..37 -> currentFg = scheme.ansi.getOrNull(code - 30)
                         38 -> {
-                            val mode = codes.getOrNull(i + 1)
-                            if (mode == 5 && i + 2 < codes.size) {
-                                currentFg = xterm256Color(codes[i + 2], scheme)
+                            val mode = rawTokens.getOrNull(i + 1)?.toIntOrNull()
+                            if (mode == 5 && i + 2 < rawTokens.size) {
+                                currentFg = xterm256Color(rawTokens[i + 2].toIntOrNull() ?: 0, scheme)
                                 i += 2
-                            } else if (mode == 2) {
-                                // Handle both 38;2;R;G;B and ITU 38:2::R:G:B (extra empty -> 0)
-                                val hasColorSpace = (i + 5 < codes.size) && codeStr.contains(':')
-                                val offset = if (hasColorSpace) i + 3 else i + 2
-                                if (offset + 2 < codes.size) {
-                                    currentFg = Color(
-                                        codes[offset].coerceIn(0, 255),
-                                        codes[offset + 1].coerceIn(0, 255),
-                                        codes[offset + 2].coerceIn(0, 255),
-                                    )
-                                    i = offset + 2
-                                }
+                            } else if (mode == 2 && i + 4 < rawTokens.size) {
+                                currentFg = Color(
+                                    (rawTokens[i + 2].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                    (rawTokens[i + 3].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                    (rawTokens[i + 4].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                )
+                                i += 4
                             }
                         }
                         39 -> currentFg = null
                         in 40..47 -> currentBg = scheme.ansi.getOrNull(code - 40)
                         48 -> {
-                            val mode = codes.getOrNull(i + 1)
-                            if (mode == 5 && i + 2 < codes.size) {
-                                currentBg = xterm256Color(codes[i + 2], scheme)
+                            val mode = rawTokens.getOrNull(i + 1)?.toIntOrNull()
+                            if (mode == 5 && i + 2 < rawTokens.size) {
+                                currentBg = xterm256Color(rawTokens[i + 2].toIntOrNull() ?: 0, scheme)
                                 i += 2
-                            } else if (mode == 2) {
-                                val hasColorSpace = (i + 5 < codes.size) && codeStr.contains(':')
-                                val offset = if (hasColorSpace) i + 3 else i + 2
-                                if (offset + 2 < codes.size) {
-                                    currentBg = Color(
-                                        codes[offset].coerceIn(0, 255),
-                                        codes[offset + 1].coerceIn(0, 255),
-                                        codes[offset + 2].coerceIn(0, 255),
-                                    )
-                                    i = offset + 2
-                                }
+                            } else if (mode == 2 && i + 4 < rawTokens.size) {
+                                currentBg = Color(
+                                    (rawTokens[i + 2].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                    (rawTokens[i + 3].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                    (rawTokens[i + 4].toIntOrNull() ?: 0).coerceIn(0, 255),
+                                )
+                                i += 4
                             }
                         }
                         49 -> currentBg = null

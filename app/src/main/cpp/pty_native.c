@@ -5,14 +5,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+
+static unsigned short clamp_winsize_dim(int value, int fallback) {
+    if (value < 1) return (unsigned short)fallback;
+    if (value > 65535) return 65535;
+    return (unsigned short)value;
+}
 
 static void configure_pty_termios(int fd) {
     struct termios tio;
@@ -33,6 +39,21 @@ static void configure_pty_termios(int fd) {
         tio.c_cc[VMIN] = 1;
         tio.c_cc[VTIME] = 0;
         tcsetattr(fd, TCSANOW, &tio);
+    }
+}
+
+static void close_inherited_fds(void) {
+#ifdef __NR_close_range
+    if (syscall(__NR_close_range, (unsigned int)(STDERR_FILENO + 1), ~0U, 0U) == 0) {
+        return;
+    }
+#endif
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 4096) {
+        max_fd = 1024;
+    }
+    for (int fd = STDERR_FILENO + 1; fd < (int)max_fd; ++fd) {
+        close(fd);
     }
 }
 
@@ -73,8 +94,8 @@ int tp_pty_spawn(
 
     struct winsize ws;
     memset(&ws, 0, sizeof(ws));
-    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
-    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    ws.ws_row = clamp_winsize_dim(rows, 24);
+    ws.ws_col = clamp_winsize_dim(cols, 80);
     ioctl(master_fd, TIOCSWINSZ, &ws);
 
     pid_t pid = fork();
@@ -115,21 +136,28 @@ int tp_pty_spawn(
         ioctl(slave_fd, TIOCSCTTY, 0);
 #endif
         configure_pty_termios(slave_fd);
-
-        // Apply window dimensions directly on slave too for strict kernels
         ioctl(slave_fd, TIOCSWINSZ, &ws);
 
-        dup2(slave_fd, STDIN_FILENO);
-        dup2(slave_fd, STDOUT_FILENO);
-        dup2(slave_fd, STDERR_FILENO);
+        if (dup2(slave_fd, STDIN_FILENO) < 0 ||
+            dup2(slave_fd, STDOUT_FILENO) < 0 ||
+            dup2(slave_fd, STDERR_FILENO) < 0) {
+            _exit(126);
+        }
 
         if (slave_fd > STDERR_FILENO) {
             close(slave_fd);
         }
 
+        close_inherited_fds();
+
         if (cwd != NULL && cwd[0] != '\0') {
             if (chdir(cwd) != 0) {
-                // Fall back to parent working directory if unavailable
+                const char* fallback_home = getenv("HOME");
+                if (fallback_home == NULL || fallback_home[0] == '\0' || chdir(fallback_home) != 0) {
+                    if (chdir("/") != 0) {
+                        _exit(126);
+                    }
+                }
             }
         }
 
@@ -151,8 +179,8 @@ int tp_pty_resize(int master_fd, int rows, int cols) {
     }
     struct winsize ws;
     memset(&ws, 0, sizeof(ws));
-    ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
-    ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    ws.ws_row = clamp_winsize_dim(rows, 24);
+    ws.ws_col = clamp_winsize_dim(cols, 80);
     if (ioctl(master_fd, TIOCSWINSZ, &ws) != 0) {
         return -errno;
     }
@@ -198,7 +226,6 @@ ssize_t tp_pty_read(int master_fd, uint8_t* buffer, size_t max_len) {
     do {
         n = read(master_fd, buffer, max_len);
     } while (n < 0 && errno == EINTR);
-    // EIO on Linux PTY master simply means the slave closed (EOF)
     if (n < 0 && errno == EIO) {
         return 0;
     }
@@ -233,7 +260,7 @@ int tp_pty_wait(pid_t child_pid, int no_hang) {
     } while (res < 0 && errno == EINTR);
 
     if (res == 0) {
-        return -2;
+        return TP_PTY_STILL_RUNNING;
     }
     if (res < 0) {
         return -errno;

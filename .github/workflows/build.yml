@@ -37,13 +37,18 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-apk:
-    name: Build Native C/C++ APK & Publish Release
+    name: Build Native C/C++ APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release_meta.outputs.tag }}
+      title: ${{ steps.release_meta.outputs.title }}
 
     steps:
       - name: Checkout repository
@@ -336,21 +341,35 @@ jobs:
           path: |
             artifacts/*.apk
             artifacts/*.rar
+            release_notes.md
           retention-days: 30
           if-no-files-found: error
 
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-apk
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Terminal-Pro-${{ needs.build-apk.outputs.tag }}
+          path: release-dist
+
       - name: Publish GitHub Release (APK + RAR with tag, title & notes)
-        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: ${{ steps.release_meta.outputs.title }}
+          tag_name: ${{ needs.build-apk.outputs.tag }}
+          name: ${{ needs.build-apk.outputs.title }}
           target_commitish: ${{ github.sha }}
-          body_path: release_notes.md
+          body_path: release-dist/release_notes.md
           generate_release_notes: true
           make_latest: 'true'
           draft: false
           prerelease: false
           files: |
-            artifacts/*.apk
-            artifacts/*.rar
+            release-dist/artifacts/*.apk
+            release-dist/artifacts/*.rar

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
@@ -150,7 +151,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     // Termux-style storage setup & dynamic launcher icon state
     private val _storageStatus = MutableStateFlow(
-        StorageSetupManager.inspectStatus(application, bootstrapManager.homeDir),
+        StorageSetupStatus(
+            permissionGranted = false,
+            storageDirPath = File(bootstrapManager.homeDir, "storage").absolutePath,
+        ),
     )
     val storageStatus: StateFlow<StorageSetupStatus> = _storageStatus.asStateFlow()
 
@@ -167,12 +171,14 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val sessionCounter = AtomicLong(0L)
 
     init {
-        bootstrapManager.ensureBaseDirectories()
         // Entering the app activates the session -> launcher icon switches to RED
         LauncherIconManager.switchToRed(application)
         _activeRedIcon.value = true
-        refreshStorageStatus()
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                bootstrapManager.ensureBaseDirectories()
+            }
+            refreshStorageStatus()
             val savedInfo = prefsRepo.bootstrapInfoFlow.first()
             val liveInfo = withContext(Dispatchers.IO) {
                 bootstrapManager.inspectCurrentInstall(savedInfo)
@@ -188,13 +194,15 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                     "[INFO] ${liveInfo.fileCount} files · ${liveInfo.symlinkCount} symlinks",
                 )
                 viewModelScope.launch {
-                    val patched = bootstrapManager.ensurePatchedIfNeeded(
-                        arch = _selectedArch.value,
-                        onLog = { msg ->
-                            _bootstrapLogs.update { (it + msg).takeLast(200) }
-                            appendSystemLogToActive(colorizeBootstrapLog(msg))
-                        },
-                    )
+                    val patched = withContext(Dispatchers.IO) {
+                        bootstrapManager.ensurePatchedIfNeeded(
+                            arch = _selectedArch.value,
+                            onLog = { msg ->
+                                _bootstrapLogs.update { (it + msg).takeLast(200) }
+                                appendSystemLogToActive(colorizeBootstrapLog(msg))
+                            },
+                        )
+                    }
                     if (patched) {
                         val refreshed = withContext(Dispatchers.IO) {
                             bootstrapManager.inspectCurrentInstall(liveInfo)
@@ -207,11 +215,28 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             } else {
-                // Real-time automatic Termux bootstrap install on first launch
-                appendSystemLogToActive("\u001B[1;36m[BOOTSTRAP]\u001B[0m Auto-starting real-time Termux ${_selectedArch.value.zipArch} install…")
-                startBootstrapDownload(streamToTerminal = true)
+                // Do not silently download the bootstrap on first launch; prompt the user first
+                val metered = isActiveNetworkMetered()
+                val networkHint = if (metered) {
+                    "Metered/mobile connection detected — connect to Wi-Fi if preferred."
+                } else {
+                    "Unmetered connection detected — ready when you confirm."
+                }
+                appendSystemLogToActive(
+                    "\u001B[1;36m[BOOTSTRAP]\u001B[0m Termux environment (${_selectedArch.value.zipArch}) is not installed yet.",
+                )
+                appendSystemLogToActive("\u001B[33m[NOTE]\u001B[0m $networkHint")
+                appendSystemLogToActive(
+                    "Run \u001B[1;32mtermux-setup-bootstrap\u001B[0m or tap the download icon to confirm installation.",
+                )
+                _snackbarMessage.value = "Run termux-setup-bootstrap to install Termux"
             }
         }
+    }
+
+    private fun isActiveNetworkMetered(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        return cm?.isActiveNetworkMetered ?: true
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -228,10 +253,15 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshStorageStatus() {
-        _storageStatus.value = StorageSetupManager.inspectStatus(
-            getApplication(),
-            bootstrapManager.homeDir,
-        )
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                StorageSetupManager.inspectStatus(
+                    getApplication(),
+                    bootstrapManager.homeDir,
+                )
+            }
+            _storageStatus.value = status
+        }
     }
 
     fun requestStorageSetup() {
@@ -286,7 +316,11 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshDiagnostics() {
-        _diagnostics.value = DeviceSpecs.collect(getApplication())
+        viewModelScope.launch {
+            _diagnostics.value = withContext(Dispatchers.IO) {
+                DeviceSpecs.collect(getApplication())
+            }
+        }
     }
 
     fun consumeSnackbar() {
@@ -1050,6 +1084,14 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 _installInfo.value = info
                 prefsRepo.saveBootstrapInfo(info)
                 _snackbarMessage.value = "Termux bootstrap (${info.arch}) installed"
+            }.onFailure { err ->
+                val message = err.localizedMessage ?: "Download failed"
+                _snackbarMessage.value = "Bootstrap failed: $message"
+                _bootstrapPhase.value = BootstrapPhase.Failed(message)
+                _bootstrapLogs.update { (it + "[ERR] $message").takeLast(200) }
+                if (streamToTerminal) {
+                    appendSystemLogToActive("\u001B[31m[ERR] Bootstrap failed: $message\u001B[0m")
+                }
             }
         }
     }
@@ -1060,16 +1102,23 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         _bootstrapLogs.value = emptyList()
         _integrityReport.value = null
         bootstrapJob = viewModelScope.launch {
-            val result = bootstrapManager.installFromLocalUri(
-                uri = uri,
-                arch = arch,
-                onPhase = { _bootstrapPhase.value = it },
-                onLog = { msg -> _bootstrapLogs.update { (it + msg).takeLast(200) } },
-            )
+            val result = withContext(Dispatchers.IO) {
+                bootstrapManager.installFromLocalUri(
+                    uri = uri,
+                    arch = arch,
+                    onPhase = { _bootstrapPhase.value = it },
+                    onLog = { msg -> _bootstrapLogs.update { (it + msg).takeLast(200) } },
+                )
+            }
             result.onSuccess { info ->
                 _installInfo.value = info
                 prefsRepo.saveBootstrapInfo(info)
                 _snackbarMessage.value = "Imported local bootstrap (${info.arch})"
+            }.onFailure { err ->
+                val message = err.localizedMessage ?: "Import failed"
+                _snackbarMessage.value = "Import failed: $message"
+                _bootstrapPhase.value = BootstrapPhase.Failed(message)
+                _bootstrapLogs.update { (it + "[ERR] $message").takeLast(200) }
             }
         }
     }
@@ -1081,7 +1130,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun verifyBootstrap() {
         viewModelScope.launch {
-            val (ok, report) = bootstrapManager.verifyIntegrity()
+            val (ok, report) = withContext(Dispatchers.IO) {
+                bootstrapManager.verifyIntegrity()
+            }
             _integrityReport.value = report
             _bootstrapLogs.update { it + "[VERIFY] ${if (ok) "Integrity OK" else "Incomplete"}" }
             _snackbarMessage.value = if (ok) "Bootstrap integrity verified" else "Bootstrap incomplete"
@@ -1093,7 +1144,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             _symlinksPreview.value = emptyList()
         } else {
             viewModelScope.launch {
-                val lines = bootstrapManager.readSymlinksPreview(80)
+                val lines = withContext(Dispatchers.IO) {
+                    bootstrapManager.readSymlinksPreview(80)
+                }
                 _symlinksPreview.value = if (lines.isEmpty()) listOf("(SYMLINKS.txt not found)") else lines
             }
         }
@@ -1101,7 +1154,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun uninstallBootstrap() {
         viewModelScope.launch {
-            bootstrapManager.uninstallBootstrap()
+            withContext(Dispatchers.IO) {
+                bootstrapManager.uninstallBootstrap()
+            }
             _installInfo.value = null
             _bootstrapPhase.value = BootstrapPhase.NotInstalled
             _integrityReport.value = null
@@ -1114,16 +1169,20 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun repatchBootstrapPrefix() {
         viewModelScope.launch {
-            val ok = bootstrapManager.ensurePatchedIfNeeded(
-                arch = _selectedArch.value,
-                force = true,
-                onLog = { msg ->
-                    _bootstrapLogs.update { (it + msg).takeLast(200) }
-                    appendSystemLogToActive(colorizeBootstrapLog(msg))
-                },
-            )
+            val ok = withContext(Dispatchers.IO) {
+                bootstrapManager.ensurePatchedIfNeeded(
+                    arch = _selectedArch.value,
+                    force = true,
+                    onLog = { msg ->
+                        _bootstrapLogs.update { (it + msg).takeLast(200) }
+                        appendSystemLogToActive(colorizeBootstrapLog(msg))
+                    },
+                )
+            }
             if (ok) {
-                val refreshed = bootstrapManager.inspectCurrentInstall(_installInfo.value)
+                val refreshed = withContext(Dispatchers.IO) {
+                    bootstrapManager.inspectCurrentInstall(_installInfo.value)
+                }
                 if (refreshed != null) {
                     _installInfo.value = refreshed
                     _bootstrapPhase.value = BootstrapPhase.Installed(refreshed)

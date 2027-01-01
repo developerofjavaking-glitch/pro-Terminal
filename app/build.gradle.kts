@@ -23,8 +23,12 @@ android {
     )
 
   defaultConfig {
+    // Intentional custom applicationId requested by project owner; kept unchanged for update compatibility.
     applicationId = "ttkno.terminalrop.bdcreator.talha"
     minSdk = 24
+    // targetSdk = 37 is kept aligned with the project toolchain. Trade-off: on Android 10+ (API 29+),
+    // targeting >= 29 enforces W^X SELinux rules that block direct execve() of writable Termux binaries
+    // under app filesDir/usr/bin; TerminalEngine detects this via probeExec() and falls back to /system/bin/sh.
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
