@@ -112,7 +112,7 @@ private fun TerminalProApp(
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
-    val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+    val inputField by viewModel.inputField.collectAsStateWithLifecycle()
     val ctrlActive by viewModel.ctrlActive.collectAsStateWithLifecycle()
     val altActive by viewModel.altActive.collectAsStateWithLifecycle()
     val completions by viewModel.completions.collectAsStateWithLifecycle()
@@ -306,7 +306,7 @@ private fun TerminalProApp(
                                     promptLabel = viewModel.formatShortPrompt(
                                         activeSession?.workingDir ?: viewModel.bootstrapManager.homeDir.absolutePath,
                                     ),
-                                    inputText = inputText,
+                                    inputField = inputField,
                                     ctrlActive = ctrlActive,
                                     altActive = altActive,
                                     completions = completions,
@@ -321,9 +321,10 @@ private fun TerminalProApp(
                                     onCancelBootstrap = viewModel::cancelBootstrap,
                                     onDismissBootstrapBanner = viewModel::dismissBootstrapBanner,
                                     onOpenFiles = { viewModel.navigateTo(AppScreen.FILES) },
-                                    onInputChange = viewModel::updateInput,
+                                    onInputFieldChange = viewModel::updateInputField,
                                     onSubmit = viewModel::submitCurrentInput,
                                     onInterrupt = viewModel::interruptActiveSession,
+                                    onCtrlD = viewModel::handleCtrlD,
                                     onClear = viewModel::clearActiveSession,
                                     onToggleCtrl = viewModel::toggleCtrl,
                                     onToggleAlt = viewModel::toggleAlt,
@@ -332,6 +333,10 @@ private fun TerminalProApp(
                                     onInsert = viewModel::insertTextAtEnd,
                                     onHistoryUp = viewModel::historyPrevious,
                                     onHistoryDown = viewModel::historyNext,
+                                    onCursorLeft = viewModel::moveCursorLeft,
+                                    onCursorRight = viewModel::moveCursorRight,
+                                    onCursorHome = viewModel::moveCursorHome,
+                                    onCursorEnd = viewModel::moveCursorEnd,
                                     onFontSizeChange = viewModel::setFontSize,
                                     modifier = Modifier.weight(1f),
                                 )

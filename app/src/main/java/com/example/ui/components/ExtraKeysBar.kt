@@ -54,7 +54,12 @@ fun ExtraKeysBar(
     onInsert: (String) -> Unit,
     onHistoryUp: () -> Unit,
     onHistoryDown: () -> Unit,
+    onCursorLeft: () -> Unit,
+    onCursorRight: () -> Unit,
+    onCursorHome: () -> Unit,
+    onCursorEnd: () -> Unit,
     onCtrlC: () -> Unit,
+    onCtrlD: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -69,28 +74,30 @@ fun ExtraKeysBar(
         action()
     }
 
+    // Authentic Termux extra-keys layout
     val rowOne = listOf(
         ExtraKey("ESC", "key_esc") { press(onEscape) },
         ExtraKey("TAB", "key_tab") { press(onTab) },
         ExtraKey("CTRL", "key_ctrl", active = ctrlActive) { press(onToggleCtrl) },
         ExtraKey("ALT", "key_alt", active = altActive) { press(onToggleAlt) },
-        ExtraKey("/", "key_slash") { press { onInsert("/") } },
         ExtraKey("-", "key_dash") { press { onInsert("-") } },
+        ExtraKey("/", "key_slash") { press { onInsert("/") } },
         ExtraKey("|", "key_pipe") { press { onInsert("|") } },
-        ExtraKey("~", "key_tilde") { press { onInsert("~") } },
+        ExtraKey("HOME", "key_home") { press(onCursorHome) },
         ExtraKey("↑", "key_up", accentText = true) { press(onHistoryUp) },
+        ExtraKey("END", "key_end") { press(onCursorEnd) },
     )
 
     val rowTwo = listOf(
         ExtraKey("^C", "key_ctrl_c", accentText = true) { press(onCtrlC) },
-        ExtraKey("CLS", "key_cls") { press(onClear) },
+        ExtraKey("^D", "key_ctrl_d") { press(onCtrlD) },
+        ExtraKey("^L", "key_cls") { press(onClear) },
+        ExtraKey("~", "key_tilde") { press { onInsert("~") } },
         ExtraKey("$", "key_dollar") { press { onInsert("$") } },
         ExtraKey("_", "key_underscore") { press { onInsert("_") } },
-        ExtraKey(">", "key_gt") { press { onInsert(">") } },
-        ExtraKey("&&", "key_amp") { press { onInsert(" && ") } },
-        ExtraKey("*", "key_star") { press { onInsert("*") } },
-        ExtraKey("..", "key_dotdot") { press { onInsert("..") } },
+        ExtraKey("←", "key_left", accentText = true) { press(onCursorLeft) },
         ExtraKey("↓", "key_down", accentText = true) { press(onHistoryDown) },
+        ExtraKey("→", "key_right", accentText = true) { press(onCursorRight) },
         ExtraKey(if (showMoreSymbols) "−" else "···", "key_more_symbols", active = showMoreSymbols) {
             press { showMoreSymbols = !showMoreSymbols }
         },
@@ -107,6 +114,10 @@ fun ExtraKeysBar(
         ExtraKey(";", "key_semi") { press { onInsert(";") } },
         ExtraKey("=", "key_eq") { press { onInsert("=") } },
         ExtraKey(":", "key_colon") { press { onInsert(":") } },
+        ExtraKey(">", "key_gt") { press { onInsert(">") } },
+        ExtraKey("&&", "key_amp") { press { onInsert(" && ") } },
+        ExtraKey("*", "key_star") { press { onInsert("*") } },
+        ExtraKey("..", "key_dotdot") { press { onInsert("..") } },
     )
 
     Surface(
@@ -144,17 +155,15 @@ private fun ExtraKeyRow(keys: List<ExtraKey>) {
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .height(34.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(
-                        if (key.active) colors.accent else colors.elevated,
-                    )
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (key.active) colors.accent else colors.elevated)
                     .border(
-                        width = if (key.active) 1.2.dp else 0.8.dp,
+                        width = if (key.active) 1.2.dp else 0.7.dp,
                         color = if (key.active) colors.accent else colors.border,
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(6.dp),
                     )
                     .clickable(onClick = key.onClick)
-                    .padding(horizontal = 11.dp)
+                    .padding(horizontal = 10.dp)
                     .testTag(key.tag),
                 contentAlignment = Alignment.Center,
             ) {

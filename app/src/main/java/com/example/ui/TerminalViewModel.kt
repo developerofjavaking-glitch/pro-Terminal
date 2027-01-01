@@ -7,9 +7,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.example.core.AnsiParser
 import com.example.core.BuiltinResult
 import com.example.core.DeviceSpecs
+import com.example.core.ShellCommandCallbacks
 import com.example.core.TerminalEngine
 import com.example.core.TermuxBootstrapManager
 import com.example.data.TerminalPreferencesRepository
@@ -83,6 +86,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     private val _activeSessionId = MutableStateFlow("")
     val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
+
+    private val _inputField = MutableStateFlow(TextFieldValue(""))
+    val inputField: StateFlow<TextFieldValue> = _inputField.asStateFlow()
 
     private val _inputText = MutableStateFlow("")
     val inputText: StateFlow<String> = _inputText.asStateFlow()
@@ -343,9 +349,28 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun setInput(text: String, cursor: Int = text.length) {
+        val clamped = cursor.coerceIn(0, text.length)
+        _inputText.value = text
+        _inputField.value = TextFieldValue(text = text, selection = TextRange(clamped))
+    }
+
     fun updateInput(newText: String) {
-        if (_ctrlActive.value && newText.length == _inputText.value.length + 1) {
-            val ch = newText.last().lowercaseChar()
+        updateInputField(TextFieldValue(newText, TextRange(newText.length)))
+    }
+
+    fun updateInputField(newValue: TextFieldValue) {
+        val prevText = _inputField.value.text
+        // Intercept hardware / soft keyboard Enter newline inside inline terminal field
+        if (newValue.text.contains('\n')) {
+            val cleaned = newValue.text.replace("\n", "")
+            setInput(cleaned)
+            submitCurrentInput()
+            return
+        }
+        if (_ctrlActive.value && newValue.text.length == prevText.length + 1) {
+            val idx = (newValue.selection.start - 1).coerceIn(0, newValue.text.lastIndex)
+            val ch = newValue.text[idx].lowercaseChar()
             _ctrlActive.value = false
             when (ch) {
                 'c' -> {
@@ -357,24 +382,48 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                     return
                 }
                 'd' -> {
-                    closeSession(_activeSessionId.value)
+                    handleCtrlD()
                     return
                 }
                 'u' -> {
-                    _inputText.value = ""
+                    setInput("")
                     return
                 }
             }
         }
-        _inputText.value = newText
+        _inputText.value = newValue.text
+        _inputField.value = newValue
         _historyCursor.value = -1
-        if (newText.isBlank()) {
+        if (newValue.text.isBlank()) {
             _completions.value = emptyList()
         }
     }
 
     fun insertTextAtEnd(text: String) {
-        _inputText.value += text
+        val current = _inputField.value
+        val start = current.selection.min.coerceIn(0, current.text.length)
+        val end = current.selection.max.coerceIn(0, current.text.length)
+        val updated = current.text.replaceRange(start, end, text)
+        setInput(updated, start + text.length)
+    }
+
+    fun moveCursorLeft() {
+        val cur = _inputField.value
+        setInput(cur.text, (cur.selection.start - 1).coerceAtLeast(0))
+    }
+
+    fun moveCursorRight() {
+        val cur = _inputField.value
+        setInput(cur.text, (cur.selection.start + 1).coerceAtMost(cur.text.length))
+    }
+
+    fun moveCursorHome() {
+        setInput(_inputField.value.text, 0)
+    }
+
+    fun moveCursorEnd() {
+        val text = _inputField.value.text
+        setInput(text, text.length)
     }
 
     fun toggleCtrl() {
@@ -385,6 +434,15 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         _altActive.update { !it }
     }
 
+    fun handleCtrlD() {
+        val active = currentSession() ?: return
+        if (active.isRunning) {
+            engine.sendCtrlD(active.id)
+        } else {
+            closeSession(active.id)
+        }
+    }
+
     fun triggerTabCompletion() {
         val active = currentSession() ?: return
         val matches = engine.completeInput(_inputText.value, active.workingDir)
@@ -393,7 +451,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             matches.size == 1 -> {
                 val parts = _inputText.value.split(" ").toMutableList()
                 parts[parts.lastIndex] = matches.first()
-                _inputText.value = parts.joinToString(" ")
+                setInput(parts.joinToString(" "))
                 _completions.value = emptyList()
             }
             else -> _completions.value = matches
@@ -402,12 +460,13 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun applyCompletion(token: String) {
         val parts = _inputText.value.split(" ").toMutableList()
-        if (parts.isEmpty()) {
-            _inputText.value = token
+        val updated = if (parts.isEmpty()) {
+            token
         } else {
             parts[parts.lastIndex] = token
-            _inputText.value = parts.joinToString(" ")
+            parts.joinToString(" ")
         }
+        setInput(updated)
         _completions.value = emptyList()
     }
 
@@ -420,7 +479,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             (_historyCursor.value - 1).coerceAtLeast(0)
         }
         _historyCursor.value = nextCursor
-        _inputText.value = active.commandHistory[nextCursor]
+        setInput(active.commandHistory[nextCursor])
     }
 
     fun historyNext() {
@@ -429,18 +488,26 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         val nextCursor = _historyCursor.value + 1
         if (nextCursor >= active.commandHistory.size) {
             _historyCursor.value = -1
-            _inputText.value = ""
+            setInput("")
         } else {
             _historyCursor.value = nextCursor
-            _inputText.value = active.commandHistory[nextCursor]
+            setInput(active.commandHistory[nextCursor])
         }
     }
 
     fun submitCurrentInput() {
-        val cmd = _inputText.value
-        _inputText.value = ""
+        val cmd = _inputField.value.text
+        setInput("")
         _completions.value = emptyList()
         _historyCursor.value = -1
+
+        val active = currentSession() ?: return
+        // If a command is currently executing, route input directly to its live stdin (like Termux!)
+        if (active.isRunning) {
+            appendLine(active.id, TerminalLine(engine.nextId(), cmd, LineKind.NORMAL))
+            engine.sendStdinLine(active.id, cmd)
+            return
+        }
         runCommand(cmd)
     }
 
@@ -475,9 +542,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
         val builtin = engine.handleBuiltin(
             rawCommand = trimmed,
-            workingDir = active.workingDir,
             history = active.commandHistory + trimmed,
-            envOverrides = active.envOverrides,
             diagnostics = _diagnostics.value,
             installInfo = _installInfo.value,
         )
@@ -489,20 +554,6 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             }
             if (builtin.lines.isNotEmpty()) {
                 appendLines(active.id, builtin.lines)
-            }
-            if (builtin.newWorkingDir != null || builtin.newEnv != null) {
-                _sessions.update { list ->
-                    list.map { s ->
-                        if (s.id == active.id) {
-                            s.copy(
-                                workingDir = builtin.newWorkingDir ?: s.workingDir,
-                                envOverrides = builtin.newEnv ?: s.envOverrides,
-                            )
-                        } else {
-                            s
-                        }
-                    }
-                }
             }
             if (builtin.switchThemeId != null) {
                 setTheme(builtin.switchThemeId)
@@ -519,7 +570,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // Launch live POSIX shell process
+        // Send command into persistent interactive shell process (keeps cd, export, aliases & stdin!)
         val startMs = System.currentTimeMillis()
         _sessions.update { list ->
             list.map {
@@ -527,28 +578,38 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 else it
             }
         }
+        val callbacks = ShellCommandCallbacks(
+            onAppendLine = { line -> appendLine(active.id, line) },
+            onReplaceLastLine = { line -> replaceLastLine(active.id, line) },
+            onWorkingDirChanged = { newPwd ->
+                _sessions.update { list ->
+                    list.map { if (it.id == active.id) it.copy(workingDir = newPwd) else it }
+                }
+            },
+            onCommandFinished = { exitCode ->
+                if (exitCode != 0 && exitCode != 130) {
+                    appendLine(
+                        active.id,
+                        TerminalLine(engine.nextId(), "\u001B[90m[exit $exitCode]\u001B[0m", LineKind.SYSTEM),
+                    )
+                }
+                _sessions.update { list ->
+                    list.map {
+                        if (it.id == active.id) it.copy(isRunning = false, activeCommand = null, startedAtEpochMs = 0L)
+                        else it
+                    }
+                }
+            },
+        )
         viewModelScope.launch {
-            val exitCode = engine.executeShellCommand(
+            engine.executeCommandInShell(
                 sessionId = active.id,
                 command = trimmed,
                 workingDir = active.workingDir,
-                envOverrides = active.envOverrides,
                 shellMode = preferences.value.shellMode,
                 installInfo = _installInfo.value,
-                onLine = { line -> appendLine(active.id, line) },
+                callbacks = callbacks,
             )
-            if (exitCode != 0 && exitCode != 130) {
-                appendLine(
-                    active.id,
-                    TerminalLine(engine.nextId(), "\u001B[90m[exit $exitCode]\u001B[0m", LineKind.SYSTEM),
-                )
-            }
-            _sessions.update { list ->
-                list.map {
-                    if (it.id == active.id) it.copy(isRunning = false, activeCommand = null, startedAtEpochMs = 0L)
-                    else it
-                }
-            }
         }
     }
 
@@ -559,9 +620,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         } else {
             appendLine(
                 active.id,
-                TerminalLine(engine.nextId(), "${formatShortPrompt(active.workingDir)} ${_inputText.value}^C", LineKind.SYSTEM),
+                TerminalLine(engine.nextId(), "${formatShortPrompt(active.workingDir)} ${_inputField.value.text}^C", LineKind.SYSTEM),
             )
-            _inputText.value = ""
+            setInput("")
         }
     }
 
@@ -707,6 +768,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun openFolderInTerminal(path: String) {
         val active = currentSession() ?: return
+        engine.syncWorkingDir(active.id, path)
         _sessions.update { list ->
             list.map { if (it.id == active.id) it.copy(workingDir = path) else it }
         }
@@ -726,6 +788,21 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     private fun currentSession(): TerminalSession? =
         _sessions.value.find { it.id == _activeSessionId.value }
+
+    private fun replaceLastLine(sessionId: String, updated: TerminalLine) {
+        _sessions.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    val newLines = if (s.lines.isEmpty()) {
+                        listOf(updated)
+                    } else {
+                        s.lines.dropLast(1) + updated
+                    }
+                    s.copy(lines = newLines)
+                } else s
+            }
+        }
+    }
 
     private fun appendLine(sessionId: String, line: TerminalLine) {
         appendLines(sessionId, listOf(line))

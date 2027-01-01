@@ -35,13 +35,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,11 +68,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,7 +100,7 @@ fun TerminalScreen(
     session: TerminalSession?,
     installInfo: BootstrapInstallInfo?,
     promptLabel: String,
-    inputText: String,
+    inputField: TextFieldValue,
     ctrlActive: Boolean,
     altActive: Boolean,
     completions: List<String>,
@@ -113,9 +115,10 @@ fun TerminalScreen(
     onCancelBootstrap: () -> Unit,
     onDismissBootstrapBanner: () -> Unit,
     onOpenFiles: () -> Unit,
-    onInputChange: (String) -> Unit,
+    onInputFieldChange: (TextFieldValue) -> Unit,
     onSubmit: () -> Unit,
     onInterrupt: () -> Unit,
+    onCtrlD: () -> Unit,
     onClear: () -> Unit,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
@@ -124,6 +127,10 @@ fun TerminalScreen(
     onInsert: (String) -> Unit,
     onHistoryUp: () -> Unit,
     onHistoryDown: () -> Unit,
+    onCursorLeft: () -> Unit,
+    onCursorRight: () -> Unit,
+    onCursorHome: () -> Unit,
+    onCursorEnd: () -> Unit,
     onFontSizeChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -142,17 +149,24 @@ fun TerminalScreen(
         else lines.count { AnsiParser.stripAnsi(it.text).contains(cleanQuery, ignoreCase = true) }
     }
 
-    LaunchedEffect(lines.size, session?.id) {
-        if (lines.isNotEmpty() && !searchVisible) {
-            listState.scrollToItem(lines.lastIndex)
+    // Auto-scroll to inline prompt whenever output grows or user types
+    LaunchedEffect(lines.size, lines.lastOrNull()?.text, inputField.text, session?.id) {
+        if (!searchVisible) {
+            listState.scrollToItem(lines.size)
         }
+    }
+
+    // Request keyboard focus on initial open, just like Termux
+    LaunchedEffect(session?.id) {
+        delay(120)
+        runCatching { focusRequester.requestFocus() }
     }
 
     val showScrollToBottom by remember {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 8 && lastVisible < total - 2
+            total > 6 && lastVisible < total - 2
         }
     }
 
@@ -171,9 +185,9 @@ fun TerminalScreen(
     val blinkTransition = rememberInfiniteTransition(label = "cursor_blink")
     val cursorAlpha by blinkTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 0.15f,
+        targetValue = 0.12f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 550),
+            animation = tween(durationMillis = 520),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "cursor_alpha",
@@ -202,8 +216,15 @@ fun TerminalScreen(
                 fontSizeSp = preferences.fontSizeSp.roundToInt(),
                 isRunning = session?.isRunning == true,
                 elapsedSeconds = elapsedSeconds,
+                ctrlActive = ctrlActive,
+                altActive = altActive,
                 onTapFiles = onOpenFiles,
                 onTapBootstrap = onOpenBootstrap,
+                onTapStop = onInterrupt,
+                onTapKeyboard = {
+                    focusRequester.requestFocus()
+                    keyboard?.show()
+                },
             )
         }
 
@@ -293,7 +314,7 @@ fun TerminalScreen(
             )
         }
 
-        // Scrollable terminal output viewport
+        // Full-screen Termux interactive viewport (tap anywhere to focus inline prompt & open keyboard)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -316,6 +337,31 @@ fun TerminalScreen(
                     keyboard?.show()
                 },
         ) {
+            // Zero-chrome hidden input engine driving the live Termux inline prompt & stdin stream
+            BasicTextField(
+                value = inputField,
+                onValueChange = onInputFieldChange,
+                textStyle = TextStyle(
+                    fontSize = 1.sp,
+                    color = Color.Transparent,
+                ),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onSubmit() },
+                ),
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(focusRequester)
+                    .testTag("terminal_command_input"),
+            )
+
             val horizModifier = if (preferences.lineWrap) {
                 Modifier.fillMaxWidth()
             } else {
@@ -330,7 +376,7 @@ fun TerminalScreen(
                         .then(horizModifier)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                         .testTag("terminal_output_list"),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
                 ) {
                     items(items = lines, key = { it.id }) { line ->
                         val baseColor = when (line.kind) {
@@ -364,8 +410,28 @@ fun TerminalScreen(
                             )
                         }
                     }
+
+                    // Authentic Termux inline prompt line right inside the scrollback buffer
+                    item(key = "live_termux_prompt") {
+                        InlineTermuxPromptLine(
+                            promptLabel = promptLabel,
+                            inputField = inputField,
+                            isRunning = session?.isRunning == true,
+                            ctrlActive = ctrlActive,
+                            altActive = altActive,
+                            cursorStyle = preferences.cursorStyle,
+                            cursorAlpha = cursorAlpha,
+                            fontSizeSp = preferences.fontSizeSp,
+                            softWrap = preferences.lineWrap,
+                            onTap = {
+                                focusRequester.requestFocus()
+                                keyboard?.show()
+                            },
+                        )
+                    }
+
                     item(key = "bottom_spacer") {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
                     }
                 }
             }
@@ -381,9 +447,7 @@ fun TerminalScreen(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
-                        if (lines.isNotEmpty()) {
-                            scope.launch { listState.animateScrollToItem(lines.lastIndex) }
-                        }
+                        scope.launch { listState.animateScrollToItem(lines.size) }
                     },
                     containerColor = colors.elevated,
                     contentColor = colors.accent,
@@ -433,107 +497,7 @@ fun TerminalScreen(
             }
         }
 
-        // Prompt Input Line
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .border(width = 0.6.dp, color = if (ctrlActive || altActive) colors.ansi[3] else colors.border)
-                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (ctrlActive) "^" else if (altActive) "M-" else promptLabel,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = preferences.fontSizeSp.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (ctrlActive || altActive) colors.ansi[3] else colors.promptUser,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (inputText.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TerminalCursorGlyph(
-                            style = preferences.cursorStyle,
-                            alpha = cursorAlpha,
-                            color = colors.cursor,
-                            heightDp = preferences.fontSizeSp * 1.15f,
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (session?.isRunning == true) {
-                                "Running: ${session.activeCommand.orEmpty()}"
-                            } else {
-                                stringResource(R.string.hint_command_input)
-                            },
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = (preferences.fontSizeSp - 0.5f).sp,
-                            color = colors.mutedForeground.copy(alpha = 0.7f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = onInputChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = fontSize,
-                        color = colors.foreground,
-                    ),
-                    cursorBrush = SolidColor(colors.cursor),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Send,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSend = { onSubmit() },
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp)
-                        .focusRequester(focusRequester)
-                        .testTag("terminal_command_input"),
-                )
-            }
-
-            if (session?.isRunning == true) {
-                IconButton(
-                    onClick = onInterrupt,
-                    modifier = Modifier.testTag("stop_process_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Stop,
-                        contentDescription = stringResource(R.string.cd_stop_process),
-                        tint = colors.ansi[1],
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            } else {
-                IconButton(
-                    onClick = onSubmit,
-                    modifier = Modifier.testTag("run_command_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.cd_run_command),
-                        tint = colors.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-
-        // Termux Extra Keys Bar
+        // Authentic Termux Extra Keys Bar sitting cleanly at the bottom above the keyboard
         if (preferences.showExtraKeys) {
             ExtraKeysBar(
                 ctrlActive = ctrlActive,
@@ -545,15 +509,130 @@ fun TerminalScreen(
                 onEscape = {
                     if (ctrlActive) onToggleCtrl()
                     if (altActive) onToggleAlt()
-                    onInputChange("")
+                    onInputFieldChange(TextFieldValue(""))
                 },
-                onInsert = onInsert,
+                onInsert = { text ->
+                    onInsert(text)
+                    focusRequester.requestFocus()
+                },
                 onHistoryUp = onHistoryUp,
                 onHistoryDown = onHistoryDown,
+                onCursorLeft = onCursorLeft,
+                onCursorRight = onCursorRight,
+                onCursorHome = onCursorHome,
+                onCursorEnd = onCursorEnd,
                 onCtrlC = onInterrupt,
+                onCtrlD = onCtrlD,
                 onClear = onClear,
             )
         }
+    }
+}
+
+/**
+ * Renders the live Termux prompt (`~ $ <beforeCursor><cursor><afterCursor>`) directly inside
+ * the terminal scrollback buffer with zero chat-box chrome. When a command is executing, the
+ * prompt yields to raw interactive stdin echo with the blinking cursor.
+ */
+@Composable
+private fun InlineTermuxPromptLine(
+    promptLabel: String,
+    inputField: TextFieldValue,
+    isRunning: Boolean,
+    ctrlActive: Boolean,
+    altActive: Boolean,
+    cursorStyle: CursorStyle,
+    cursorAlpha: Float,
+    fontSizeSp: Float,
+    softWrap: Boolean,
+    onTap: () -> Unit,
+) {
+    val colors = LocalTerminalColors.current
+    val text = inputField.text
+    val caret = inputField.selection.start.coerceIn(0, text.length)
+    val beforeCaret = text.substring(0, caret)
+    val charAtCaret = if (caret < text.length) text[caret].toString() else " "
+    val afterCaret = if (caret < text.length) text.substring(caret + 1) else ""
+
+    val annotated = buildAnnotatedString {
+        if (!isRunning) {
+            val prefixColor = if (ctrlActive || altActive) colors.ansi[3] else colors.promptUser
+            val prefix = when {
+                ctrlActive -> "^ "
+                altActive -> "M- "
+                else -> "$promptLabel "
+            }
+            pushStyle(SpanStyle(color = prefixColor, fontWeight = FontWeight.Bold))
+            append(prefix)
+            pop()
+        } else if (ctrlActive || altActive) {
+            pushStyle(SpanStyle(color = colors.ansi[3], fontWeight = FontWeight.Bold))
+            append(if (ctrlActive) "^" else "M-")
+            pop()
+        }
+
+        pushStyle(SpanStyle(color = colors.foreground))
+        append(beforeCaret)
+        pop()
+
+        when (cursorStyle) {
+            CursorStyle.BLOCK -> {
+                pushStyle(
+                    SpanStyle(
+                        background = colors.cursor.copy(alpha = cursorAlpha),
+                        color = if (cursorAlpha > 0.5f) colors.background else colors.foreground,
+                    ),
+                )
+                append(charAtCaret)
+                pop()
+            }
+            CursorStyle.UNDERLINE -> {
+                pushStyle(
+                    SpanStyle(
+                        color = colors.foreground,
+                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                        background = colors.cursor.copy(alpha = cursorAlpha * 0.25f),
+                    ),
+                )
+                append(charAtCaret)
+                pop()
+            }
+            CursorStyle.BAR -> {
+                pushStyle(
+                    SpanStyle(
+                        color = colors.cursor.copy(alpha = cursorAlpha),
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+                append("▏")
+                pop()
+                pushStyle(SpanStyle(color = colors.foreground))
+                if (caret < text.length) append(charAtCaret)
+                pop()
+            }
+        }
+
+        if (afterCaret.isNotEmpty()) {
+            pushStyle(SpanStyle(color = colors.foreground))
+            append(afterCaret)
+            pop()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(interactionSource = null, indication = null, onClick = onTap)
+            .padding(top = 1.dp, bottom = 2.dp)
+            .testTag("inline_terminal_prompt"),
+    ) {
+        Text(
+            text = annotated,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp * 1.42f).sp,
+            softWrap = softWrap,
+        )
     }
 }
 
@@ -564,8 +643,12 @@ private fun TerminalStatusStrip(
     fontSizeSp: Int,
     isRunning: Boolean,
     elapsedSeconds: Long,
+    ctrlActive: Boolean,
+    altActive: Boolean,
     onTapFiles: () -> Unit,
     onTapBootstrap: () -> Unit,
+    onTapStop: () -> Unit,
+    onTapKeyboard: () -> Unit,
 ) {
     val colors = LocalTerminalColors.current
     Row(
@@ -573,13 +656,13 @@ private fun TerminalStatusStrip(
             .fillMaxWidth()
             .background(colors.background.copy(alpha = 0.96f))
             .border(width = 0.5.dp, color = colors.border.copy(alpha = 0.6f))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = shellLabel,
@@ -606,6 +689,19 @@ private fun TerminalStatusStrip(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
                     .testTag("status_strip_files"),
             )
+            if (ctrlActive || altActive) {
+                Text(
+                    text = if (ctrlActive) "CTRL" else "ALT",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.ansi[3],
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.ansi[3].copy(alpha = 0.15f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
         }
 
         Row(
@@ -616,11 +712,17 @@ private fun TerminalStatusStrip(
                 val mins = elapsedSeconds / 60
                 val secs = elapsedSeconds % 60
                 Text(
-                    text = "● ${mins}:%02d".format(secs),
+                    text = "● ${mins}:%02d  ^C".format(secs),
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.ansi[3],
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.ansi[1].copy(alpha = 0.14f))
+                        .clickable(onClick = onTapStop)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("status_stop_running"),
                 )
             }
             Text(
@@ -629,46 +731,23 @@ private fun TerminalStatusStrip(
                 fontSize = 10.sp,
                 color = colors.mutedForeground,
             )
-        }
-    }
-}
-
-@Composable
-private fun TerminalCursorGlyph(
-    style: CursorStyle,
-    alpha: Float,
-    color: Color,
-    heightDp: Float,
-) {
-    when (style) {
-        CursorStyle.BLOCK -> Box(
-            modifier = Modifier
-                .width(8.dp)
-                .height(heightDp.dp)
-                .alpha(alpha)
-                .background(color),
-        )
-        CursorStyle.UNDERLINE -> Box(
-            modifier = Modifier
-                .width(9.dp)
-                .height(heightDp.dp),
-            contentAlignment = Alignment.BottomStart,
-        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .alpha(alpha)
-                    .background(color),
-            )
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onTapKeyboard)
+                    .testTag("toggle_keyboard_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Keyboard,
+                    contentDescription = stringResource(R.string.cd_toggle_keyboard),
+                    tint = colors.mutedForeground,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
-        CursorStyle.BAR -> Box(
-            modifier = Modifier
-                .width(2.5.dp)
-                .height(heightDp.dp)
-                .alpha(alpha)
-                .background(color),
-        )
     }
 }
 
