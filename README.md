@@ -158,16 +158,16 @@ app/src/main/java/com/example/
   <img src="docs/github-actions-pipeline.svg" alt="GitHub Actions Direct APK Pipeline" width="100%" />
 </p>
 
-The workflow at [`.github/workflows/build.yml`](.github/workflows/build.yml) builds a **direct installable APK** automatically on every push, pull request, manual trigger, or version tag.
+The workflow at [`.github/workflows/build.yml`](.github/workflows/build.yml) builds the **direct installable APK**, packages it into a **`.rar` archive**, and **automatically publishes both to GitHub Releases** with a release tag, title, SHA-256 checksums, and release notes on every push to `main`/`master`, manual run, or version tag (`v*`).
 
 - Uses the runner's preinstalled Android SDK (`cmdline-tools/latest/bin/sdkmanager`) instead of the deprecated `android-actions/setup-android@v3` action (fixing the `Failed to find package 'tools'` error).
 - Upgraded to `actions/setup-java@v5` (JDK 17 Temurin), `gradle/actions/setup-gradle@v4` caching, concurrency cancellation, and a clear build summary table.
+- Automatically creates a release tag like `v1.0.<run_number>` (or uses your pushed `v*` tag / optional manual tag & title inputs), packs the APK into `Terminal-Pro-<tag>.rar`, and publishes both files to **Releases**.
 
-### How to get the APK
-1. Push changes to `main` (or open the **Actions** tab and click **Run workflow**).
-2. Select **Build Terminal Pro APK** and wait for the job to turn green.
-3. Scroll to **Artifacts** and download **`Terminal-Pro-APK`**.
-4. Unzip and install `Terminal-Pro-debug.apk` on your Android device.
+### How to get the APK / RAR
+1. Push changes to `main` (or open **Actions → Build Terminal Pro APK → Run workflow**).
+2. Once the build finishes, open the **Releases** tab to download the **`.apk`** or **`.rar`** directly (both are also attached under **Workflow Artifacts**).
+3. Install the `.apk` directly on Android 7.0+ (or extract the `.rar` with ZArchiver / RAR).
 
 ### Optional Signed Release APKs
 Add these repository **Secrets** under *Settings → Secrets and variables → Actions*:
@@ -175,7 +175,7 @@ Add these repository **Secrets** under *Settings → Secrets and variables → A
 - `STORE_PASSWORD`: Keystore password
 - `KEY_PASSWORD`: Key password (alias: `upload`)
 
-Then push a version tag (e.g., `git tag v1.0.0 && git push --tags`) to sign the release APK and publish a **GitHub Release** with the APK attached!
+Then trigger a `release` run or push a version tag (e.g., `git tag v1.0.0 && git push --tags`) to sign the release APK and publish both the signed `.apk` and `.rar` automatically!
 
 ---
 
