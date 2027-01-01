@@ -25,10 +25,20 @@ import com.example.model.TerminalLine
 import com.example.model.TerminalPreferencesState
 import com.example.model.TerminalSession
 import com.example.model.TermuxArch
+import android.content.Intent
+import com.example.core.FileBrowserHelper
+import com.example.core.LauncherIconManager
+import com.example.core.StorageSetupManager
+import com.example.core.StorageSetupStatus
+import com.example.model.FileEntry
 import kotlinx.coroutines.Job
+import java.io.File
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -97,11 +107,59 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _integrityReport = MutableStateFlow<String?>(null)
     val integrityReport: StateFlow<String?> = _integrityReport.asStateFlow()
 
+    // In-terminal search
+    private val _searchVisible = MutableStateFlow(false)
+    val searchVisible: StateFlow<Boolean> = _searchVisible.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    // File Explorer state
+    private val _explorerPath = MutableStateFlow(bootstrapManager.homeDir.absolutePath)
+    val explorerPath: StateFlow<String> = _explorerPath.asStateFlow()
+
+    private val _fileEntries = MutableStateFlow<List<FileEntry>>(emptyList())
+    val fileEntries: StateFlow<List<FileEntry>> = _fileEntries.asStateFlow()
+
+    private val _explorerError = MutableStateFlow<String?>(null)
+    val explorerError: StateFlow<String?> = _explorerError.asStateFlow()
+
+    private val _explorerLoading = MutableStateFlow(false)
+    val explorerLoading: StateFlow<Boolean> = _explorerLoading.asStateFlow()
+
+    private val _openFileEntry = MutableStateFlow<FileEntry?>(null)
+    val openFileEntry: StateFlow<FileEntry?> = _openFileEntry.asStateFlow()
+
+    private val _openFileContent = MutableStateFlow("")
+    val openFileContent: StateFlow<String> = _openFileContent.asStateFlow()
+
+    private val _openFileError = MutableStateFlow<String?>(null)
+    val openFileError: StateFlow<String?> = _openFileError.asStateFlow()
+
+    // Termux-style storage setup & dynamic launcher icon state
+    private val _storageStatus = MutableStateFlow(
+        StorageSetupManager.inspectStatus(application, bootstrapManager.homeDir),
+    )
+    val storageStatus: StateFlow<StorageSetupStatus> = _storageStatus.asStateFlow()
+
+    private val _activeRedIcon = MutableStateFlow(true)
+    val activeRedIcon: StateFlow<Boolean> = _activeRedIcon.asStateFlow()
+
+    private val _storageSetupRequest = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val storageSetupRequest: SharedFlow<Unit> = _storageSetupRequest.asSharedFlow()
+
+    private val _exitRequested = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val exitRequested: SharedFlow<Unit> = _exitRequested.asSharedFlow()
+
     private var bootstrapJob: Job? = null
     private val sessionCounter = AtomicLong(0L)
 
     init {
         bootstrapManager.ensureBaseDirectories()
+        // Entering the app activates the session -> launcher icon switches to RED
+        LauncherIconManager.switchToRed(application)
+        _activeRedIcon.value = true
+        refreshStorageStatus()
         viewModelScope.launch {
             val savedInfo = prefsRepo.bootstrapInfoFlow.first()
             val liveInfo = bootstrapManager.inspectCurrentInstall(savedInfo)
@@ -144,7 +202,67 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         _currentScreen.value = screen
         if (screen == AppScreen.BOOTSTRAP || screen == AppScreen.ABOUT) {
             refreshDiagnostics()
+            refreshStorageStatus()
+        } else if (screen == AppScreen.SETTINGS) {
+            refreshStorageStatus()
+        } else if (screen == AppScreen.FILES) {
+            refreshStorageStatus()
+            loadDirectory(_explorerPath.value)
         }
+    }
+
+    fun refreshStorageStatus() {
+        _storageStatus.value = StorageSetupManager.inspectStatus(
+            getApplication(),
+            bootstrapManager.homeDir,
+        )
+    }
+
+    fun requestStorageSetup() {
+        val app = getApplication<Application>()
+        if (StorageSetupManager.hasStoragePermission(app)) {
+            completeStorageSetup()
+        } else {
+            _storageSetupRequest.tryEmit(Unit)
+        }
+    }
+
+    fun completeStorageSetup() {
+        val app = getApplication<Application>()
+        if (!StorageSetupManager.hasStoragePermission(app)) {
+            refreshStorageStatus()
+            appendSystemLogToActive("\u001B[33m[STORAGE] Storage permission not granted yet. Allow access and run termux-setup-storage again.\u001B[0m")
+            _snackbarMessage.value = "Storage permission required"
+            return
+        }
+        val result = StorageSetupManager.setupStorageSymlinks(app, bootstrapManager.homeDir)
+        refreshStorageStatus()
+        val activeId = _activeSessionId.value
+        if (result.ok) {
+            val outLines = buildList {
+                add(TerminalLine(engine.nextId(), "\u001B[1;32m[OK] Termux storage configured at ~/storage\u001B[0m", LineKind.SYSTEM))
+                result.createdLinks.forEach { link ->
+                    add(TerminalLine(engine.nextId(), "  \u001B[36m~/storage/${link.name.padEnd(11)}\u001B[0m -> \u001B[90m${link.targetPath}\u001B[0m", LineKind.NORMAL))
+                }
+                if (result.skippedLinks.isNotEmpty()) {
+                    add(TerminalLine(engine.nextId(), "\u001B[33m[SKIP] ${result.skippedLinks.joinToString(", ")}\u001B[0m", LineKind.SYSTEM))
+                }
+            }
+            if (activeId.isNotEmpty()) appendLines(activeId, outLines)
+            _snackbarMessage.value = "Linked ${result.createdLinks.size} folders in ~/storage"
+            if (_currentScreen.value == AppScreen.FILES) {
+                loadDirectory(File(bootstrapManager.homeDir, "storage").absolutePath)
+            }
+        } else {
+            appendSystemLogToActive("\u001B[31m[ERR] ${result.error ?: "Failed to create ~/storage symlinks"}\u001B[0m")
+            _snackbarMessage.value = result.error ?: "Storage setup failed"
+        }
+    }
+
+    fun handleStoragePermissionDenied() {
+        refreshStorageStatus()
+        appendSystemLogToActive("\u001B[33m[STORAGE] Permission denied — run termux-setup-storage anytime to retry.\u001B[0m")
+        _snackbarMessage.value = "Storage permission denied"
     }
 
     fun refreshDiagnostics() {
@@ -174,6 +292,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         _inputText.value = ""
         _historyCursor.value = -1
         _completions.value = emptyList()
+        if (!_activeRedIcon.value) {
+            LauncherIconManager.switchToRed(getApplication())
+            _activeRedIcon.value = true
+        }
         return id
     }
 
@@ -189,14 +311,29 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         engine.terminateSessionProcess(sessionId)
         val remaining = _sessions.value.filterNot { it.id == sessionId }
         if (remaining.isEmpty()) {
-            _sessions.value = emptyList()
-            createSession()
+            // Last session closed -> restore GREEN launcher icon & exit app
+            closeAllSessionsAndExit()
         } else {
             _sessions.value = remaining
             if (_activeSessionId.value == sessionId) {
                 _activeSessionId.value = remaining.last().id
             }
         }
+    }
+
+    /**
+     * Closes every open session, terminates running processes, switches the launcher
+     * icon back to GREEN, and asks the Activity to finish and remove the task.
+     */
+    fun closeAllSessionsAndExit() {
+        bootstrapJob?.cancel()
+        bootstrapJob = null
+        _sessions.value.forEach { engine.terminateSessionProcess(it.id) }
+        _sessions.value = emptyList()
+        _activeSessionId.value = ""
+        _activeRedIcon.value = false
+        LauncherIconManager.switchToGreen(getApplication())
+        _exitRequested.tryEmit(Unit)
     }
 
     fun renameSession(sessionId: String, newTitle: String) {
@@ -373,6 +510,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             if (builtin.openBootstrapScreen) {
                 navigateTo(AppScreen.BOOTSTRAP)
             }
+            if (builtin.setupStorage) {
+                requestStorageSetup()
+            }
             if (builtin.closeSession) {
                 closeSession(active.id)
             }
@@ -380,8 +520,12 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
 
         // Launch live POSIX shell process
+        val startMs = System.currentTimeMillis()
         _sessions.update { list ->
-            list.map { if (it.id == active.id) it.copy(isRunning = true, activeCommand = trimmed) else it }
+            list.map {
+                if (it.id == active.id) it.copy(isRunning = true, activeCommand = trimmed, startedAtEpochMs = startMs)
+                else it
+            }
         }
         viewModelScope.launch {
             val exitCode = engine.executeShellCommand(
@@ -400,7 +544,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             _sessions.update { list ->
-                list.map { if (it.id == active.id) it.copy(isRunning = false, activeCommand = null) else it }
+                list.map {
+                    if (it.id == active.id) it.copy(isRunning = false, activeCommand = null, startedAtEpochMs = 0L)
+                    else it
+                }
             }
         }
     }
@@ -431,9 +578,140 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     fun copyActiveOutputToClipboard() {
         val active = currentSession() ?: return
         val plain = active.lines.joinToString("\n") { AnsiParser.stripAnsi(it.text) }
+        copyTextToClipboard("Terminal Pro Output", plain, "Copied ${active.lines.size} lines to clipboard")
+    }
+
+    fun copyTextToClipboard(label: String, text: String, toast: String = "Copied to clipboard") {
         val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Terminal Pro Output", plain))
-        _snackbarMessage.value = "Copied ${active.lines.size} lines to clipboard"
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        _snackbarMessage.value = toast
+    }
+
+    fun shareActiveOutput(context: Context) {
+        val active = currentSession() ?: return
+        val plain = active.lines.joinToString("\n") { AnsiParser.stripAnsi(it.text) }
+        if (plain.isBlank()) {
+            _snackbarMessage.value = "Nothing to share yet"
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Terminal Pro · ${active.title}")
+            putExtra(Intent.EXTRA_TEXT, plain.take(90_000))
+        }
+        val chooser = Intent.createChooser(intent, "Share session output")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(chooser) }
+            .onFailure { _snackbarMessage.value = "Unable to open share sheet" }
+    }
+
+    fun toggleSearch() {
+        val next = !_searchVisible.value
+        _searchVisible.value = next
+        if (!next) _searchQuery.value = ""
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    // File Explorer actions
+    fun loadDirectory(path: String) {
+        _explorerPath.value = path
+        _explorerLoading.value = true
+        _explorerError.value = null
+        viewModelScope.launch {
+            val result = FileBrowserHelper.listDirectory(path)
+            _explorerLoading.value = false
+            result.onSuccess { entries ->
+                _fileEntries.value = entries
+            }.onFailure { err ->
+                _fileEntries.value = emptyList()
+                _explorerError.value = err.localizedMessage ?: "Cannot read folder"
+            }
+        }
+    }
+
+    fun navigateExplorerUp(): Boolean {
+        val current = File(_explorerPath.value)
+        val parent = current.parentFile ?: return false
+        if (parent.absolutePath == current.absolutePath) return false
+        loadDirectory(parent.absolutePath)
+        return true
+    }
+
+    fun openFileForPreview(entry: FileEntry) {
+        _openFileEntry.value = entry
+        _openFileError.value = null
+        _openFileContent.value = ""
+        viewModelScope.launch {
+            val result = FileBrowserHelper.readTextPreview(entry.path)
+            result.onSuccess { content ->
+                _openFileContent.value = content
+            }.onFailure { err ->
+                _openFileError.value = err.localizedMessage ?: "Cannot open file"
+            }
+        }
+    }
+
+    fun updateOpenFileContent(content: String) {
+        _openFileContent.value = content
+    }
+
+    fun saveOpenFile() {
+        val entry = _openFileEntry.value ?: return
+        val content = _openFileContent.value
+        viewModelScope.launch {
+            FileBrowserHelper.writeTextFile(entry.path, content)
+                .onSuccess {
+                    _snackbarMessage.value = "Saved ${entry.name}"
+                    loadDirectory(_explorerPath.value)
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Save failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun closeFilePreview() {
+        _openFileEntry.value = null
+        _openFileError.value = null
+        _openFileContent.value = ""
+    }
+
+    fun createFileOrFolder(name: String, isDirectory: Boolean) {
+        viewModelScope.launch {
+            FileBrowserHelper.createItem(_explorerPath.value, name, isDirectory)
+                .onSuccess { created ->
+                    _snackbarMessage.value = "Created ${created.name}"
+                    loadDirectory(_explorerPath.value)
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Create failed"
+                }
+        }
+    }
+
+    fun deleteFileEntry(entry: FileEntry) {
+        viewModelScope.launch {
+            FileBrowserHelper.deleteItem(entry.path)
+                .onSuccess {
+                    _snackbarMessage.value = "Deleted ${entry.name}"
+                    loadDirectory(_explorerPath.value)
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Delete failed"
+                }
+        }
+    }
+
+    fun openFolderInTerminal(path: String) {
+        val active = currentSession() ?: return
+        _sessions.update { list ->
+            list.map { if (it.id == active.id) it.copy(workingDir = path) else it }
+        }
+        _currentScreen.value = AppScreen.TERMINAL
+        appendSystemLogToActive("\u001B[36m[CD]\u001B[0m ${formatShortPrompt(path).removeSuffix(" $")}")
     }
 
     fun formatShortPrompt(workingDir: String): String {
@@ -590,6 +868,43 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun repatchBootstrapPrefix() {
+        viewModelScope.launch {
+            val ok = bootstrapManager.ensurePatchedIfNeeded(
+                arch = _selectedArch.value,
+                force = true,
+                onLog = { msg ->
+                    _bootstrapLogs.update { (it + msg).takeLast(200) }
+                    appendSystemLogToActive(colorizeBootstrapLog(msg))
+                },
+            )
+            if (ok) {
+                val refreshed = bootstrapManager.inspectCurrentInstall(_installInfo.value)
+                if (refreshed != null) {
+                    _installInfo.value = refreshed
+                    _bootstrapPhase.value = BootstrapPhase.Installed(refreshed)
+                    prefsRepo.saveBootstrapInfo(refreshed)
+                }
+                _snackbarMessage.value = "Re-patched Termux prefix & apt.conf"
+            } else {
+                _snackbarMessage.value = "Install Termux bootstrap first"
+            }
+        }
+    }
+
+    fun clearBootstrapLogs() {
+        _bootstrapLogs.value = emptyList()
+    }
+
+    fun copyBootstrapLogs() {
+        val text = _bootstrapLogs.value.joinToString("\n")
+        if (text.isBlank()) {
+            _snackbarMessage.value = "No bootstrap logs yet"
+        } else {
+            copyTextToClipboard("Bootstrap Logs", text, "Copied bootstrap logs")
+        }
+    }
+
     // Snippets CRUD
     fun addCustomSnippet(title: String, command: String, description: String, category: String) {
         val cleanTitle = title.trim()
@@ -606,6 +921,28 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             prefsRepo.saveCustomSnippets(customSnippets.value + newItem)
             _snackbarMessage.value = "Saved snippet '$cleanTitle'"
+        }
+    }
+
+    fun updateCustomSnippet(snippetId: String, title: String, command: String, description: String, category: String) {
+        val cleanTitle = title.trim()
+        val cleanCmd = command.trim()
+        if (cleanTitle.isEmpty() || cleanCmd.isEmpty()) return
+        viewModelScope.launch {
+            val updated = customSnippets.value.map { item ->
+                if (item.id == snippetId) {
+                    item.copy(
+                        title = cleanTitle,
+                        command = cleanCmd,
+                        description = description.trim().ifEmpty { "Custom shell command" },
+                        category = category.trim().ifEmpty { "Custom" },
+                    )
+                } else {
+                    item
+                }
+            }
+            prefsRepo.saveCustomSnippets(updated)
+            _snackbarMessage.value = "Updated snippet '$cleanTitle'"
         }
     }
 
@@ -637,6 +974,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { prefsRepo.updateShowExtraKeys(enabled) }
     }
 
+    fun setShowStatusStrip(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateShowStatusStrip(enabled) }
+    }
+
     fun setHaptics(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.updateHaptics(enabled) }
     }
@@ -658,6 +999,13 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun resetMirrorUrl() {
         setMirrorBaseUrl(TerminalPreferencesState.DEFAULT_TERMUX_MIRROR)
+    }
+
+    fun resetAllPreferences() {
+        viewModelScope.launch {
+            prefsRepo.resetAllPreferences()
+            _snackbarMessage.value = "All settings reset to defaults"
+        }
     }
 
     override fun onCleared() {

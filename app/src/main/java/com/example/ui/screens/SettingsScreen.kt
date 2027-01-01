@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.StorageSetupStatus
 import com.example.model.CursorStyle
 import com.example.model.ShellMode
 import com.example.model.TerminalPreferencesState
@@ -64,17 +67,23 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     preferences: TerminalPreferencesState,
+    storageStatus: StorageSetupStatus,
+    activeRedIcon: Boolean,
     onBack: () -> Unit,
     onSelectTheme: (String) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onCursorStyleChange: (CursorStyle) -> Unit,
     onLineWrapChange: (Boolean) -> Unit,
     onExtraKeysChange: (Boolean) -> Unit,
+    onStatusStripChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
     onShellModeChange: (ShellMode) -> Unit,
+    onSetupStorage: () -> Unit,
+    onOpenStorageFolder: () -> Unit,
     onSaveMirrorUrl: (String) -> Unit,
     onResetMirrorUrl: () -> Unit,
+    onResetAllSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalTerminalColors.current
@@ -312,6 +321,8 @@ fun SettingsScreen(
                         HorizontalDivider(color = colors.border, modifier = Modifier.padding(horizontal = 14.dp))
                         SettingSwitchRow("Show Extra Keys Bar", "Display Termux CTRL, ALT, TAB & symbol keys", preferences.showExtraKeys, "toggle_extra_keys", onExtraKeysChange)
                         HorizontalDivider(color = colors.border, modifier = Modifier.padding(horizontal = 14.dp))
+                        SettingSwitchRow("Show Status Strip", "Show compact shell, FILES shortcut & timer bar", preferences.showStatusStrip, "toggle_status_strip", onStatusStripChange)
+                        HorizontalDivider(color = colors.border, modifier = Modifier.padding(horizontal = 14.dp))
                         SettingSwitchRow("Haptic Feedback", "Subtle vibration when tapping extra keys", preferences.hapticsEnabled, "toggle_haptics", onHapticsChange)
                         HorizontalDivider(color = colors.border, modifier = Modifier.padding(horizontal = 14.dp))
                         SettingSwitchRow("Keep Screen On", "Prevent display sleep during long commands", preferences.keepScreenOn, "toggle_keep_screen_on", onKeepScreenOnChange)
@@ -341,6 +352,122 @@ fun SettingsScreen(
                             if (selected) {
                                 Icon(Icons.Filled.Check, contentDescription = null, tint = colors.accent)
                             }
+                        }
+                    }
+                }
+
+                // Termux Shared Storage Setup
+                SectionTitle("SHARED STORAGE (termux-setup-storage)")
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, colors.border, RoundedCornerShape(14.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.SdStorage,
+                                contentDescription = stringResource(R.string.cd_setup_storage),
+                                tint = if (storageStatus.permissionGranted) colors.accent else colors.ansi[3],
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (storageStatus.permissionGranted && storageStatus.links.isNotEmpty()) {
+                                        "Linked (${storageStatus.links.size} folders in ~/storage)"
+                                    } else if (storageStatus.permissionGranted) {
+                                        "Permission Granted · Ready to link"
+                                    } else {
+                                        "Storage Access Needed"
+                                    },
+                                    fontFamily = InterFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    color = colors.foreground,
+                                )
+                                Text(
+                                    text = "Links shared, downloads, dcim, pictures, movies, music & SD card",
+                                    fontFamily = InterFamily,
+                                    fontSize = 11.5.sp,
+                                    color = colors.mutedForeground,
+                                )
+                            }
+                        }
+                        if (storageStatus.links.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                storageStatus.links.forEach { link ->
+                                    Text(
+                                        text = link.name,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.5.sp,
+                                        color = colors.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.accent.copy(alpha = 0.12f))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onSetupStorage,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                modifier = Modifier.weight(1f).testTag("settings_setup_storage_button"),
+                            ) {
+                                Text(if (storageStatus.links.isNotEmpty()) "Re-Link Storage" else "Setup Storage")
+                            }
+                            if (storageStatus.links.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onOpenStorageFolder,
+                                    modifier = Modifier.weight(1f).testTag("settings_browse_storage_button"),
+                                ) {
+                                    Text("Browse")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Dynamic Launcher Icon Info
+                SectionTitle("DYNAMIC LAUNCHER ICON")
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, colors.border, RoundedCornerShape(14.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(if (activeRedIcon) colors.ansi[1] else colors.accent),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (activeRedIcon) "Currently RED (Session Active)" else "Currently GREEN (Idle)",
+                                fontFamily = InterFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = "Turns red on launch & stays red while minimized. Turns back to green when all sessions are closed and you exit.",
+                                fontFamily = InterFamily,
+                                fontSize = 11.5.sp,
+                                color = colors.mutedForeground,
+                            )
                         }
                     }
                 }
@@ -382,6 +509,18 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onResetAllSettings,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ansi[1]),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("reset_all_settings_button"),
+                ) {
+                    Text("Reset All Settings to Default", fontFamily = InterFamily, fontWeight = FontWeight.SemiBold)
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

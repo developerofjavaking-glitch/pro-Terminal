@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
@@ -81,8 +83,11 @@ fun BootstrapScreen(
     onImportLocalZip: () -> Unit,
     onCancel: () -> Unit,
     onVerify: () -> Unit,
+    onRepatch: () -> Unit,
     onToggleSymlinks: () -> Unit,
     onUninstall: () -> Unit,
+    onCopyLogs: () -> Unit,
+    onClearLogs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalTerminalColors.current
@@ -231,6 +236,9 @@ fun BootstrapScreen(
                         }
                     }
                 }
+
+                // 5-Stage Visual Install Stepper
+                BootstrapPipelineStepper(phase = phase, installed = installInfo != null)
 
                 // Target Architecture Picker
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -525,46 +533,65 @@ fun BootstrapScreen(
 
                 // Maintenance actions when installed
                 if (installInfo != null && !isBusy) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = onVerify,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("verify_bootstrap_button"),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(imageVector = Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Verify", fontSize = 12.sp, maxLines = 1)
+                            OutlinedButton(
+                                onClick = onVerify,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("verify_bootstrap_button"),
+                            ) {
+                                Icon(imageVector = Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify", fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onRepatch,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("repatch_bootstrap_button"),
+                            ) {
+                                Icon(imageVector = Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Re-Patch", fontSize = 12.sp, maxLines = 1)
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onToggleSymlinks,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("symlinks_bootstrap_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(imageVector = Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Symlinks", fontSize = 12.sp, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onUninstall,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ansi[1]),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("uninstall_bootstrap_button"),
-                        ) {
-                            Icon(imageVector = Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Remove", fontSize = 12.sp, maxLines = 1)
+                            OutlinedButton(
+                                onClick = onToggleSymlinks,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("symlinks_bootstrap_button"),
+                            ) {
+                                Icon(imageVector = Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Symlinks", fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onUninstall,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ansi[1]),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("uninstall_bootstrap_button"),
+                            ) {
+                                Icon(imageVector = Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Remove", fontSize = 12.sp, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -639,14 +666,46 @@ fun BootstrapScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(
-                        text = "BOOTSTRAP LOG",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.mutedForeground,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "BOOTSTRAP LOG",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.mutedForeground,
+                        )
+                        if (logs.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = onCopyLogs,
+                                    modifier = Modifier.testTag("copy_bootstrap_logs_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = stringResource(R.string.cd_copy_output),
+                                        tint = colors.mutedForeground,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onClearLogs,
+                                    modifier = Modifier.testTag("clear_bootstrap_logs_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = stringResource(R.string.cd_clear_terminal),
+                                        tint = colors.mutedForeground,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     if (logs.isEmpty()) {
                         Text(
                             text = "Tap '${stringResource(R.string.action_install_bootstrap)}' or import a local bootstrap-${selectedArch.zipArch}.zip archive to begin.",
@@ -728,5 +787,75 @@ private fun InfoRow(label: String, value: String) {
             color = colors.foreground,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun BootstrapPipelineStepper(
+    phase: BootstrapPhase,
+    installed: Boolean,
+) {
+    val colors = LocalTerminalColors.current
+    val steps = listOf("ABI", "Stream", "Extract", "Link", "Patch")
+    val activeIdx = when (phase) {
+        is BootstrapPhase.Downloading -> 1
+        is BootstrapPhase.Extracting -> 2
+        is BootstrapPhase.Linking -> 3
+        is BootstrapPhase.Configuring -> 4
+        is BootstrapPhase.Installed -> 5
+        is BootstrapPhase.Failed -> -1
+        is BootstrapPhase.NotInstalled -> if (installed) 5 else 0
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        steps.forEachIndexed { idx, label ->
+            val isDone = activeIdx > idx
+            val isCurrent = activeIdx == idx
+            val dotColor = when {
+                isDone -> colors.accent
+                isCurrent -> colors.ansi[6]
+                activeIdx == -1 -> colors.ansi[1].copy(alpha = 0.7f)
+                else -> colors.border
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (isDone) colors.accent else dotColor.copy(alpha = 0.2f))
+                        .border(1.2.dp, dotColor, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isDone) "✓" else "${idx + 1}",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDone) colors.onAccent else dotColor,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = label,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = if (isCurrent || isDone) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isCurrent || isDone) colors.foreground else colors.mutedForeground,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

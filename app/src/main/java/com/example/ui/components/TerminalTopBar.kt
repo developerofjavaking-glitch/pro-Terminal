@@ -22,10 +22,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -49,12 +50,15 @@ fun TerminalTopBar(
     sessions: List<TerminalSession>,
     activeSessionId: String,
     bootstrapInstalled: Boolean,
+    searchActive: Boolean,
     onOpenDrawer: () -> Unit,
     onSelectSession: (String) -> Unit,
     onNewSession: () -> Unit,
     onCloseSession: (String) -> Unit,
+    onToggleSearch: () -> Unit,
     onOpenBootstrap: () -> Unit,
     onCopyOutput: () -> Unit,
+    onShareOutput: () -> Unit,
     onClearOutput: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -62,7 +66,7 @@ fun TerminalTopBar(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = colors.surface,
-        tonalElevation = 1.dp,
+        tonalElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier
@@ -95,15 +99,15 @@ fun TerminalTopBar(
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (isSelected) colors.elevated else colors.surface)
                             .border(
-                                width = 1.dp,
-                                color = if (isSelected) colors.accent.copy(alpha = 0.65f) else colors.border,
-                                shape = RoundedCornerShape(8.dp),
+                                width = if (isSelected) 1.2.dp else 1.dp,
+                                color = if (isSelected) colors.accent.copy(alpha = 0.7f) else colors.border,
+                                shape = RoundedCornerShape(10.dp),
                             )
                             .clickable { onSelectSession(session.id) }
-                            .padding(start = 10.dp, end = if (sessions.size > 1) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp)
+                            .padding(start = 10.dp, end = if (sessions.size > 1) 2.dp else 10.dp, top = 6.dp, bottom = 6.dp)
                             .testTag("session_tab_${session.id}"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -130,15 +134,20 @@ fun TerminalTopBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (sessions.size > 1) {
-                                Spacer(modifier = Modifier.width(2.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onCloseSession(session.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = stringResource(R.string.cd_close_session),
                                     tint = colors.mutedForeground,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onCloseSession(session.id) },
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                         }
@@ -158,7 +167,18 @@ fun TerminalTopBar(
                 }
             }
 
-            // Bootstrap indicator shortcut
+            IconButton(
+                onClick = onToggleSearch,
+                modifier = Modifier.testTag("search_output_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.cd_search_output),
+                    tint = if (searchActive) colors.accent else colors.mutedForeground,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
             IconButton(
                 onClick = onOpenBootstrap,
                 modifier = Modifier.testTag("topbar_bootstrap_button"),
@@ -192,6 +212,18 @@ fun TerminalTopBar(
             }
 
             IconButton(
+                onClick = onShareOutput,
+                modifier = Modifier.testTag("share_output_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = stringResource(R.string.cd_share_output),
+                    tint = colors.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            IconButton(
                 onClick = onClearOutput,
                 modifier = Modifier.testTag("clear_terminal_button"),
             ) {
@@ -208,6 +240,6 @@ fun TerminalTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(1.dp)
-            .background(MaterialTheme.colorScheme.outline),
+            .background(colors.border),
     )
 }

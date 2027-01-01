@@ -2,6 +2,7 @@ package com.example.model
 
 enum class AppScreen {
     TERMINAL,
+    FILES,
     BOOTSTRAP,
     SNIPPETS,
     SETTINGS,
@@ -53,7 +54,19 @@ data class TerminalSession(
     val commandHistory: List<String> = emptyList(),
     val isRunning: Boolean = false,
     val activeCommand: String? = null,
+    val startedAtEpochMs: Long = 0L,
     val envOverrides: Map<String, String> = emptyMap(),
+)
+
+data class FileEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val isSymlink: Boolean,
+    val symlinkTarget: String? = null,
+    val isExecutable: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val lastModifiedMs: Long = 0L,
 )
 
 sealed interface BootstrapPhase {
@@ -124,6 +137,7 @@ data class TerminalPreferencesState(
     val cursorStyle: CursorStyle = CursorStyle.BLOCK,
     val lineWrap: Boolean = true,
     val showExtraKeys: Boolean = true,
+    val showStatusStrip: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val keepScreenOn: Boolean = false,
     val shellMode: ShellMode = ShellMode.AUTO,

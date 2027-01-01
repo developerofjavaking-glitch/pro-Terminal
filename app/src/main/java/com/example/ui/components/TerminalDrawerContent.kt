@@ -27,20 +27,35 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -67,16 +82,24 @@ fun TerminalDrawerContent(
     activeSessionId: String,
     diagnostics: DeviceDiagnostics,
     installInfo: BootstrapInstallInfo?,
+    activeRedIcon: Boolean,
+    storageLinked: Boolean,
     onNavigate: (AppScreen) -> Unit,
+    onSetupStorage: () -> Unit,
     onSelectSession: (String) -> Unit,
     onNewSession: () -> Unit,
+    onRenameSession: (String, String) -> Unit,
     onCloseSession: (String) -> Unit,
+    onCloseAllAndExit: () -> Unit,
 ) {
     val colors = LocalTerminalColors.current
+    var renamingSession by remember { mutableStateOf<TerminalSession?>(null) }
+    val statusAccent = if (activeRedIcon) colors.ansi[1] else colors.accent
+
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
         drawerContentColor = colors.foreground,
-        modifier = Modifier.width(300.dp),
+        modifier = Modifier.width(308.dp),
     ) {
         Column(
             modifier = Modifier
@@ -85,24 +108,34 @@ fun TerminalDrawerContent(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
-            // Classic Terminal Pro Brand Header
+            // Atmospheric Gradient Brand Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.background)
-                    .border(1.dp, colors.border, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(colors.background, colors.elevated),
+                        ),
+                    )
+                    .border(1.dp, statusAccent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.terminal_pro_logo_1798780462236),
+                    painter = painterResource(
+                        id = if (activeRedIcon) {
+                            R.drawable.terminal_pro_logo_red
+                        } else {
+                            R.drawable.terminal_pro_logo_1798780462236
+                        },
+                    ),
                     contentDescription = stringResource(R.string.cd_app_logo),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, statusAccent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -127,21 +160,32 @@ fun TerminalDrawerContent(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (installInfo != null) colors.accent else colors.ansi[3]),
+                                .background(statusAccent),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (installInfo != null) {
-                                "Termux ${installInfo.arch}"
+                            text = if (activeRedIcon) {
+                                "Icon: Red (Session Active)"
                             } else {
-                                "${diagnostics.detectedArch.zipArch} · /bin/sh"
+                                "Icon: Green (Idle)"
                             },
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (installInfo != null) colors.accent else colors.ansi[3],
+                            color = statusAccent,
                         )
                     }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (installInfo != null) {
+                            "Termux ${installInfo.arch} · Patched"
+                        } else {
+                            "${diagnostics.detectedArch.zipArch} · /bin/sh"
+                        },
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.5.sp,
+                        color = colors.mutedForeground,
+                    )
                 }
             }
 
@@ -161,6 +205,14 @@ fun TerminalDrawerContent(
                 selected = currentScreen == AppScreen.TERMINAL,
                 tag = "nav_terminal",
                 onClick = { onNavigate(AppScreen.TERMINAL) },
+            )
+            DrawerNavRow(
+                label = stringResource(R.string.nav_files),
+                icon = Icons.Filled.FolderOpen,
+                selected = currentScreen == AppScreen.FILES,
+                badge = "NEW",
+                tag = "nav_files",
+                onClick = { onNavigate(AppScreen.FILES) },
             )
             DrawerNavRow(
                 label = stringResource(R.string.nav_bootstrap),
@@ -190,6 +242,14 @@ fun TerminalDrawerContent(
                 selected = currentScreen == AppScreen.ABOUT,
                 tag = "nav_about",
                 onClick = { onNavigate(AppScreen.ABOUT) },
+            )
+            DrawerNavRow(
+                label = stringResource(R.string.action_setup_storage),
+                icon = Icons.Filled.SdStorage,
+                selected = false,
+                badge = if (storageLinked) "OK" else "LINK",
+                tag = "drawer_setup_storage",
+                onClick = onSetupStorage,
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -234,11 +294,11 @@ fun TerminalDrawerContent(
                             .background(if (isActive) colors.elevated else Color.Transparent)
                             .border(
                                 width = 1.dp,
-                                color = if (isActive) colors.accent.copy(alpha = 0.4f) else Color.Transparent,
+                                color = if (isActive) colors.accent.copy(alpha = 0.45f) else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),
                             )
                             .clickable { onSelectSession(session.id) }
-                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
                             .testTag("drawer_session_${session.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -256,6 +316,8 @@ fun TerminalDrawerContent(
                                 fontSize = 13.sp,
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                 color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = session.workingDir.substringAfterLast('/').ifEmpty { "/" },
@@ -266,24 +328,94 @@ fun TerminalDrawerContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (sessions.size > 1) {
-                            IconButton(
-                                onClick = { onCloseSession(session.id) },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.cd_close_session),
-                                    tint = colors.mutedForeground,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.height(48.dp))
+                        IconButton(onClick = { renamingSession = session }) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = stringResource(R.string.cd_rename_session),
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        IconButton(onClick = { onCloseSession(session.id) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.cd_close_session),
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedButton(
+                onClick = onCloseAllAndExit,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ansi[1]),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 4.dp)
+                    .testTag("drawer_close_all_exit_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PowerSettingsNew,
+                    contentDescription = stringResource(R.string.cd_close_all_exit),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.action_close_all_exit),
+                    fontFamily = InterFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Minimizing keeps logo red · Closing all restores green",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 9.5.sp,
+                color = colors.mutedForeground,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
         }
+    }
+
+    renamingSession?.let { target ->
+        var draft by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingSession = null },
+            containerColor = colors.surface,
+            title = { Text("Rename Session", fontFamily = InterFamily, fontWeight = FontWeight.Bold, color = colors.foreground) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(20) },
+                    label = { Text("Session Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("rename_session_input"),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameSession(target.id, draft)
+                        renamingSession = null
+                    },
+                    enabled = draft.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingSession = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.mutedForeground)
+                }
+            },
+        )
     }
 }
 
@@ -297,6 +429,10 @@ private fun DrawerNavRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalTerminalColors.current
+    val badgeColor = when (badge) {
+        "OK", "NEW" -> colors.accent
+        else -> colors.ansi[3]
+    }
     NavigationDrawerItem(
         label = {
             Row(
@@ -316,12 +452,10 @@ private fun DrawerNavRow(
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (badge == "OK") colors.accent else colors.ansi[3],
+                        color = badgeColor,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                (if (badge == "OK") colors.accent else colors.ansi[3]).copy(alpha = 0.14f),
-                            )
+                            .background(badgeColor.copy(alpha = 0.14f))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }

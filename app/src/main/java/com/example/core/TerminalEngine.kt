@@ -23,6 +23,7 @@ sealed interface BuiltinResult {
         val clearScreen: Boolean = false,
         val closeSession: Boolean = false,
         val openBootstrapScreen: Boolean = false,
+        val setupStorage: Boolean = false,
         val switchThemeId: String? = null,
     ) : BuiltinResult
 }
@@ -35,7 +36,7 @@ class TerminalEngine(
 
     val builtinCommands = listOf(
         "help", "clear", "cls", "neofetch", "sysinfo", "termux-info",
-        "termux-setup-bootstrap", "pkg", "apt", "cd", "pwd", "export",
+        "termux-setup-bootstrap", "termux-setup-storage", "pkg", "apt", "cd", "pwd", "export",
         "history", "theme", "exit", "whoami", "echo", "ls", "cat",
         "mkdir", "touch", "rm", "cp", "mv", "grep", "find", "uname",
         "df", "env", "ps", "ping", "getprop", "date", "uptime", "id",
@@ -59,7 +60,7 @@ class TerminalEngine(
             TerminalLine(nextId(), "Shell : $statusTag", LineKind.SYSTEM),
             TerminalLine(nextId(), "Arch  : \u001B[36m${diagnostics.detectedArch.zipArch}\u001B[0m (${diagnostics.supportedAbis.firstOrNull() ?: "unknown"}) · Android ${diagnostics.androidVersion} (API ${diagnostics.apiLevel})", LineKind.SYSTEM),
             TerminalLine(nextId(), "Pkg   : \u001B[90m${diagnostics.packageName}\u001B[0m", LineKind.SYSTEM),
-            TerminalLine(nextId(), "Type \u001B[1;32mhelp\u001B[0m for commands, \u001B[1;32mneofetch\u001B[0m for specs, or \u001B[1;32mtermux-setup-bootstrap\u001B[0m.", LineKind.SYSTEM),
+            TerminalLine(nextId(), "Type \u001B[1;32mhelp\u001B[0m, \u001B[1;32mtermux-setup-storage\u001B[0m, or \u001B[1;32mtermux-setup-bootstrap\u001B[0m.", LineKind.SYSTEM),
             TerminalLine(nextId(), "", LineKind.NORMAL),
         )
     }
@@ -93,6 +94,7 @@ class TerminalEngine(
                     "  \u001B[36mneofetch\u001B[0m / \u001B[36msysinfo\u001B[0m       Device, kernel, RAM, storage & Termux status",
                     "  \u001B[36mtermux-info\u001B[0m              Show PREFIX, HOME, ABI & execution mode",
                     "  \u001B[36mtermux-setup-bootstrap\u001B[0m   Open official Termux bootstrapper installer",
+                    "  \u001B[36mtermux-setup-storage\u001B[0m     Grant storage access & create ~/storage links",
                     "  \u001B[36mpkg\u001B[0m / \u001B[36mapt\u001B[0m                Run Termux pkg/apt or inspect bootstrap status",
                     "  \u001B[36mcd <dir>\u001B[0m                 Change current working directory",
                     "  \u001B[36mpwd\u001B[0m                      Print working directory",
@@ -172,6 +174,11 @@ class TerminalEngine(
             "termux-setup-bootstrap" -> BuiltinResult.Output(
                 listOf(TerminalLine(nextId(), "\u001B[36mOpening Official Termux Bootstrapper…\u001B[0m", LineKind.SYSTEM)),
                 openBootstrapScreen = true,
+            )
+
+            "termux-setup-storage" -> BuiltinResult.Output(
+                listOf(TerminalLine(nextId(), "\u001B[36m[STORAGE] Checking Android storage access & linking ~/storage…\u001B[0m", LineKind.SYSTEM)),
+                setupStorage = true,
             )
 
             "neofetch", "sysinfo" -> BuiltinResult.Output(buildNeofetch(diagnostics, installInfo))

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,22 +36,34 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -59,11 +74,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.AnsiParser
 import com.example.core.DeviceSpecs
+import com.example.model.BootstrapInstallInfo
 import com.example.model.BootstrapPhase
 import com.example.model.CursorStyle
 import com.example.model.LineKind
@@ -72,15 +89,14 @@ import com.example.model.TerminalSession
 import com.example.ui.components.ExtraKeysBar
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTerminalColors
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.TextButton
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun TerminalScreen(
     session: TerminalSession?,
+    installInfo: BootstrapInstallInfo?,
     promptLabel: String,
     inputText: String,
     ctrlActive: Boolean,
@@ -88,10 +104,15 @@ fun TerminalScreen(
     completions: List<String>,
     preferences: TerminalPreferencesState,
     bootstrapPhase: BootstrapPhase,
+    searchVisible: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
     onOpenBootstrap: () -> Unit,
     onRetryBootstrap: () -> Unit,
     onCancelBootstrap: () -> Unit,
     onDismissBootstrapBanner: () -> Unit,
+    onOpenFiles: () -> Unit,
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onInterrupt: () -> Unit,
@@ -110,13 +131,40 @@ fun TerminalScreen(
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     val fontSize = preferences.fontSizeSp.sp
     val lineHeight = (preferences.fontSizeSp * 1.42f).sp
 
     val lines = session?.lines ?: emptyList()
+    val cleanQuery = searchQuery.trim()
+    val matchCount = remember(lines, cleanQuery) {
+        if (cleanQuery.isEmpty()) 0
+        else lines.count { AnsiParser.stripAnsi(it.text).contains(cleanQuery, ignoreCase = true) }
+    }
+
     LaunchedEffect(lines.size, session?.id) {
-        if (lines.isNotEmpty()) {
+        if (lines.isNotEmpty() && !searchVisible) {
             listState.scrollToItem(lines.lastIndex)
+        }
+    }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 8 && lastVisible < total - 2
+        }
+    }
+
+    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(session?.isRunning, session?.startedAtEpochMs) {
+        if (session?.isRunning == true && session.startedAtEpochMs > 0L) {
+            while (true) {
+                elapsedSeconds = ((System.currentTimeMillis() - session.startedAtEpochMs) / 1000L).coerceAtLeast(0L)
+                delay(1000L)
+            }
+        } else {
+            elapsedSeconds = 0L
         }
     }
 
@@ -142,6 +190,89 @@ fun TerminalScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
+        // Optional Compact Telemetry Status Strip
+        AnimatedVisibility(visible = preferences.showStatusStrip) {
+            TerminalStatusStrip(
+                shellLabel = when {
+                    installInfo?.nativeExecSupported == true -> "bash (${installInfo.arch})"
+                    installInfo != null -> "sh + PREFIX"
+                    else -> "/system/bin/sh"
+                },
+                lineCount = lines.size,
+                fontSizeSp = preferences.fontSizeSp.roundToInt(),
+                isRunning = session?.isRunning == true,
+                elapsedSeconds = elapsedSeconds,
+                onTapFiles = onOpenFiles,
+                onTapBootstrap = onOpenBootstrap,
+            )
+        }
+
+        // Animated Search Bar
+        AnimatedVisibility(visible = searchVisible) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.elevated)
+                    .border(width = 0.5.dp, color = colors.border)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.hint_search_terminal),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            color = colors.mutedForeground,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            color = colors.foreground,
+                        ),
+                        cursorBrush = SolidColor(colors.cursor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .testTag("terminal_search_input"),
+                    )
+                }
+                if (cleanQuery.isNotEmpty()) {
+                    Text(
+                        text = "$matchCount",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (matchCount > 0) colors.accent else colors.ansi[1],
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.surface)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                IconButton(onClick = onCloseSearch, modifier = Modifier.testTag("close_search_button")) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
         AnimatedVisibility(visible = showBootstrapBanner) {
             LiveBootstrapBanner(
                 phase = bootstrapPhase,
@@ -212,18 +343,59 @@ fun TerminalScreen(
                         val annotated = remember(line.text, colors.id) {
                             AnsiParser.parse(line.text, colors)
                         }
-                        Text(
-                            text = annotated,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            color = baseColor,
-                            softWrap = preferences.lineWrap,
-                        )
+                        val isMatch = cleanQuery.isNotEmpty() &&
+                            AnsiParser.stripAnsi(line.text).contains(cleanQuery, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isMatch) colors.accent.copy(alpha = 0.16f) else Color.Transparent,
+                                    RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = if (isMatch) 4.dp else 0.dp),
+                        ) {
+                            Text(
+                                text = annotated,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                color = baseColor,
+                                softWrap = preferences.lineWrap,
+                            )
+                        }
                     }
                     item(key = "bottom_spacer") {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
+                }
+            }
+
+            // Floating Scroll-to-Bottom Pill
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showScrollToBottom,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp),
+            ) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        if (lines.isNotEmpty()) {
+                            scope.launch { listState.animateScrollToItem(lines.lastIndex) }
+                        }
+                    },
+                    containerColor = colors.elevated,
+                    contentColor = colors.accent,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .border(1.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
+                        .testTag("scroll_bottom_fab"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.cd_scroll_bottom),
+                    )
                 }
             }
         }
@@ -266,14 +438,14 @@ fun TerminalScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.surface)
-                .border(width = 0.5.dp, color = colors.border)
+                .border(width = 0.6.dp, color = if (ctrlActive || altActive) colors.ansi[3] else colors.border)
                 .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = if (ctrlActive) "^" else if (altActive) "M-" else promptLabel,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = (preferences.fontSizeSp).sp,
+                fontSize = preferences.fontSizeSp.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (ctrlActive || altActive) colors.ansi[3] else colors.promptUser,
                 maxLines = 1,
@@ -303,6 +475,7 @@ fun TerminalScreen(
                             fontSize = (preferences.fontSizeSp - 0.5f).sp,
                             color = colors.mutedForeground.copy(alpha = 0.7f),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -385,10 +558,86 @@ fun TerminalScreen(
 }
 
 @Composable
+private fun TerminalStatusStrip(
+    shellLabel: String,
+    lineCount: Int,
+    fontSizeSp: Int,
+    isRunning: Boolean,
+    elapsedSeconds: Long,
+    onTapFiles: () -> Unit,
+    onTapBootstrap: () -> Unit,
+) {
+    val colors = LocalTerminalColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background.copy(alpha = 0.96f))
+            .border(width = 0.5.dp, color = colors.border.copy(alpha = 0.6f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = shellLabel,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.accent.copy(alpha = 0.12f))
+                    .clickable(onClick = onTapBootstrap)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Text(
+                text = "FILES",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.ansi[6],
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.ansi[6].copy(alpha = 0.12f))
+                    .clickable(onClick = onTapFiles)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("status_strip_files"),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (isRunning) {
+                val mins = elapsedSeconds / 60
+                val secs = elapsedSeconds % 60
+                Text(
+                    text = "● ${mins}:%02d".format(secs),
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.ansi[3],
+                )
+            }
+            Text(
+                text = "${lineCount}L · ${fontSizeSp}sp",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                color = colors.mutedForeground,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TerminalCursorGlyph(
     style: CursorStyle,
     alpha: Float,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     heightDp: Float,
 ) {
     when (style) {
@@ -469,7 +718,7 @@ private fun LiveBootstrapBanner(
             progress = frac
         }
         is BootstrapPhase.Configuring -> {
-            title = "Finalizing Termux Environment"
+            title = "Finalizing & Patching Termux Prefix"
             subtitle = phase.message
             progress = null
         }
@@ -589,4 +838,3 @@ private fun LiveBootstrapBanner(
         }
     }
 }
-

@@ -23,9 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,7 +72,9 @@ fun SnippetsScreen(
     onBack: () -> Unit,
     onRunSnippet: (String) -> Unit,
     onInsertSnippet: (String) -> Unit,
+    onCopySnippet: (String) -> Unit,
     onAddSnippet: (title: String, command: String, description: String, category: String) -> Unit,
+    onUpdateSnippet: (id: String, title: String, command: String, description: String, category: String) -> Unit,
     onDeleteSnippet: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -79,10 +86,21 @@ fun SnippetsScreen(
         listOf("All") + allSnippets.map { it.category }.distinct()
     }
     var selectedCategory by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var editingSnippet by remember { mutableStateOf<SnippetItem?>(null) }
 
-    val filtered = remember(allSnippets, selectedCategory) {
-        if (selectedCategory == "All") allSnippets else allSnippets.filter { it.category == selectedCategory }
+    val filtered = remember(allSnippets, selectedCategory, searchQuery) {
+        val q = searchQuery.trim()
+        allSnippets.filter { item ->
+            val catMatch = selectedCategory == "All" || item.category == selectedCategory
+            val textMatch = q.isEmpty() ||
+                item.title.contains(q, ignoreCase = true) ||
+                item.command.contains(q, ignoreCase = true) ||
+                item.description.contains(q, ignoreCase = true) ||
+                item.category.contains(q, ignoreCase = true)
+            catMatch && textMatch
+        }
     }
 
     Scaffold(
@@ -125,16 +143,51 @@ fun SnippetsScreen(
                             tint = colors.foreground,
                         )
                     }
-                    Text(
-                        text = "Quick Commands",
-                        fontFamily = InterFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.foreground,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Quick Commands",
+                            fontFamily = InterFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "${filtered.size} commands · ${customSnippets.size} custom",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = colors.mutedForeground,
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = colors.border)
+
+            // Search Field
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.hint_search_snippets), fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = colors.mutedForeground)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("snippet_search_input"),
+                )
+            }
 
             // Category Filter Strip
             Row(
@@ -142,7 +195,7 @@ fun SnippetsScreen(
                     .fillMaxWidth()
                     .background(colors.surface)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 categories.forEach { cat ->
@@ -177,33 +230,76 @@ fun SnippetsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .widthIn(max = 640.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(filtered, key = { it.id }) { item ->
-                        SnippetCard(
-                            item = item,
-                            onRun = { onRunSnippet(item.command) },
-                            onInsert = { onInsertSnippet(item.command) },
-                            onDelete = if (item.isCustom) ({ onDeleteSnippet(item.id) }) else null,
+                if (filtered.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "No matching commands",
+                            fontFamily = InterFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "Try clearing the filter or tap + to add your own.",
+                            fontFamily = InterFamily,
+                            fontSize = 12.sp,
+                            color = colors.mutedForeground,
                         )
                     }
-                    item { Spacer(modifier = Modifier.height(72.dp)) }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(filtered, key = { it.id }) { item ->
+                            SnippetCard(
+                                item = item,
+                                onRun = { onRunSnippet(item.command) },
+                                onInsert = { onInsertSnippet(item.command) },
+                                onCopy = { onCopySnippet(item.command) },
+                                onEdit = if (item.isCustom) ({ editingSnippet = item }) else null,
+                                onDelete = if (item.isCustom) ({ onDeleteSnippet(item.id) }) else null,
+                            )
+                        }
+                        item { Spacer(modifier = Modifier.height(72.dp)) }
+                    }
                 }
             }
         }
     }
 
     if (showCreateDialog) {
-        AddSnippetDialog(
+        SnippetEditorDialog(
+            initial = null,
             onDismiss = { showCreateDialog = false },
             onSave = { title, cmd, desc, cat ->
                 onAddSnippet(title, cmd, desc, cat)
                 showCreateDialog = false
+            },
+        )
+    }
+
+    editingSnippet?.let { target ->
+        SnippetEditorDialog(
+            initial = target,
+            onDismiss = { editingSnippet = null },
+            onSave = { title, cmd, desc, cat ->
+                onUpdateSnippet(target.id, title, cmd, desc, cat)
+                editingSnippet = null
             },
         )
     }
@@ -214,6 +310,8 @@ private fun SnippetCard(
     item: SnippetItem,
     onRun: () -> Unit,
     onInsert: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
 ) {
     val colors = LocalTerminalColors.current
@@ -294,7 +392,28 @@ private fun SnippetCard(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (onEdit != null) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("edit_snippet_${item.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = stringResource(R.string.cd_edit_snippet),
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = onCopy) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = stringResource(R.string.cd_copy_snippet),
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
                 IconButton(
                     onClick = onInsert,
@@ -326,20 +445,28 @@ private fun SnippetCard(
 }
 
 @Composable
-private fun AddSnippetDialog(
+private fun SnippetEditorDialog(
+    initial: SnippetItem?,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String) -> Unit,
 ) {
     val colors = LocalTerminalColors.current
-    var title by remember { mutableStateOf("") }
-    var command by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Custom") }
+    var title by remember(initial?.id) { mutableStateOf(initial?.title.orEmpty()) }
+    var command by remember(initial?.id) { mutableStateOf(initial?.command.orEmpty()) }
+    var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }
+    var category by remember(initial?.id) { mutableStateOf(initial?.category ?: "Custom") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
-        title = { Text("New Command Snippet", fontFamily = InterFamily, fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (initial == null) "New Command Snippet" else "Edit Snippet",
+                fontFamily = InterFamily,
+                fontWeight = FontWeight.Bold,
+                color = colors.foreground,
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(

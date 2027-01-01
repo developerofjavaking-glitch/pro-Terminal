@@ -416,6 +416,7 @@ class TermuxBootstrapManager(private val context: Context) {
 
     suspend fun ensurePatchedIfNeeded(
         arch: TermuxArch = DeviceSpecs.detectTermuxArch(),
+        force: Boolean = false,
         onLog: (String) -> Unit = {},
     ): Boolean = withContext(Dispatchers.IO) {
         if (!prefixDir.exists() || !File(prefixDir, "bin").exists()) return@withContext false
@@ -428,7 +429,7 @@ class TermuxBootstrapManager(private val context: Context) {
         val pkgNeedsPatch = pkgFile.exists() && !isSymlink(pkgFile) &&
             runCatching { pkgFile.readText().contains("com.termux/files/") }.getOrDefault(false)
 
-        if (markerOk && !pkgNeedsPatch) return@withContext false
+        if (!force && markerOk && !pkgNeedsPatch) return@withContext false
 
         onLog("[PATCH] Rewriting Termux prefix & shebang paths for ${context.packageName}…")
         val fixedLinks = rewriteExistingSymlinks(prefixDir, targetPrefix, targetHome)

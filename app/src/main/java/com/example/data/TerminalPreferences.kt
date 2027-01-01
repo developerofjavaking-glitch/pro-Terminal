@@ -28,6 +28,7 @@ class TerminalPreferencesRepository(private val context: Context) {
         val cursorStyle = stringPreferencesKey("cursor_style")
         val lineWrap = booleanPreferencesKey("line_wrap")
         val showExtraKeys = booleanPreferencesKey("show_extra_keys")
+        val showStatusStrip = booleanPreferencesKey("show_status_strip")
         val hapticsEnabled = booleanPreferencesKey("haptics_enabled")
         val keepScreenOn = booleanPreferencesKey("keep_screen_on")
         val shellMode = stringPreferencesKey("shell_mode")
@@ -52,6 +53,7 @@ class TerminalPreferencesRepository(private val context: Context) {
             cursorStyle = CursorStyle.entries.find { it.name == prefs[Keys.cursorStyle] } ?: CursorStyle.BLOCK,
             lineWrap = prefs[Keys.lineWrap] ?: true,
             showExtraKeys = prefs[Keys.showExtraKeys] ?: true,
+            showStatusStrip = prefs[Keys.showStatusStrip] ?: true,
             hapticsEnabled = prefs[Keys.hapticsEnabled] ?: true,
             keepScreenOn = prefs[Keys.keepScreenOn] ?: false,
             shellMode = ShellMode.entries.find { it.name == prefs[Keys.shellMode] } ?: ShellMode.AUTO,
@@ -98,6 +100,25 @@ class TerminalPreferencesRepository(private val context: Context) {
 
     suspend fun updateShowExtraKeys(enabled: Boolean) {
         context.terminalDataStore.edit { it[Keys.showExtraKeys] = enabled }
+    }
+
+    suspend fun updateShowStatusStrip(enabled: Boolean) {
+        context.terminalDataStore.edit { it[Keys.showStatusStrip] = enabled }
+    }
+
+    suspend fun resetAllPreferences() {
+        context.terminalDataStore.edit { prefs ->
+            prefs.remove(Keys.themeId)
+            prefs.remove(Keys.fontSizeSp)
+            prefs.remove(Keys.cursorStyle)
+            prefs.remove(Keys.lineWrap)
+            prefs.remove(Keys.showExtraKeys)
+            prefs.remove(Keys.showStatusStrip)
+            prefs.remove(Keys.hapticsEnabled)
+            prefs.remove(Keys.keepScreenOn)
+            prefs.remove(Keys.shellMode)
+            prefs.remove(Keys.mirrorBaseUrl)
+        }
     }
 
     suspend fun updateHaptics(enabled: Boolean) {
@@ -207,6 +228,13 @@ class TerminalPreferencesRepository(private val context: Context) {
                 category = "Termux",
             ),
             SnippetItem(
+                id = "bi_setup_storage",
+                title = "Setup Shared Storage",
+                command = "termux-setup-storage",
+                description = "Request Android storage permission and symlink ~/storage/shared, downloads, dcim, etc.",
+                category = "Termux",
+            ),
+            SnippetItem(
                 id = "bi_uname",
                 title = "Kernel & Architecture",
                 command = "uname -a",
@@ -261,6 +289,20 @@ class TerminalPreferencesRepository(private val context: Context) {
                 command = "ls -la \$PREFIX/bin 2>/dev/null | head -n 25 || echo 'Install bootstrap first'",
                 description = "Preview extracted Termux binaries inside PREFIX/bin",
                 category = "Termux",
+            ),
+            SnippetItem(
+                id = "bi_apt_conf",
+                title = "Check Termux apt.conf",
+                command = "cat \$PREFIX/etc/apt/apt.conf 2>/dev/null || echo 'apt.conf not generated yet'",
+                description = "Verify rewritten PREFIX paths configured for apt & dpkg",
+                category = "Termux",
+            ),
+            SnippetItem(
+                id = "bi_ports",
+                title = "Active Connections",
+                command = "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | head -n 20",
+                description = "Inspect active TCP socket states on this device",
+                category = "Network",
             ),
         )
     }
