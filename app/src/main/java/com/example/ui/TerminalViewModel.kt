@@ -409,11 +409,32 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun updateInputField(newValue: TextFieldValue) {
         val prevText = _inputField.value.text
-        // Intercept hardware / soft keyboard Enter newline inside inline terminal field
-        if (newValue.text.contains('\n')) {
-            val cleaned = newValue.text.replace("\n", "")
-            setInput(cleaned)
-            submitCurrentInput()
+        val newNewlineCount = newValue.text.count { it == '\n' }
+        val prevNewlineCount = prevText.count { it == '\n' }
+        // Distinguish a single Enter keypress from a multi-line paste:
+        // Only auto-submit when exactly one '\n' was inserted as a single-char edit on a single line.
+        // Multi-line pastes preserve newlines safely instead of concatenating and auto-running.
+        if (newNewlineCount > prevNewlineCount) {
+            val addedCount = newNewlineCount - prevNewlineCount
+            val insertIdx = (newValue.selection.start - 1).coerceIn(0, newValue.text.lastIndex)
+            val isSingleEnter = prevNewlineCount == 0 &&
+                addedCount == 1 &&
+                newValue.text.length == prevText.length + 1 &&
+                newValue.text[insertIdx] == '\n'
+            if (isSingleEnter) {
+                val cleaned = newValue.text.removeRange(insertIdx, insertIdx + 1)
+                setInput(cleaned)
+                submitCurrentInput()
+                return
+            }
+            val normalizedPaste = newValue.text.replace("\r\n", "\n").replace("\r", "\n")
+            val clampedCursor = newValue.selection.start.coerceIn(0, normalizedPaste.length)
+            _inputText.value = normalizedPaste
+            _inputField.value = TextFieldValue(normalizedPaste, TextRange(clampedCursor))
+            _historyCursor.value = -1
+            if (addedCount > 1 || newValue.text.length > prevText.length + 1) {
+                _snackbarMessage.value = "Multi-line paste detected — review before pressing Enter"
+            }
             return
         }
         if (_ctrlActive.value && newValue.text.length == prevText.length + 1) {
@@ -421,70 +442,39 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             val ch = newValue.text[idx].lowercaseChar()
             _ctrlActive.value = false
             when (ch) {
-                'a' -> {
-                    moveCursorHome()
-                    return
-                }
-                'e' -> {
-                    moveCursorEnd()
-                    return
-                }
-                'c' -> {
-                    interruptActiveSession()
-                    return
-                }
-                'l' -> {
-                    clearActiveSession()
-                    return
-                }
-                'd' -> {
-                    handleCtrlD()
-                    return
-                }
-                'z' -> {
-                    currentSession()?.let { if (it.isRunning) engine.sendCtrlZ(it.id) }
-                    return
-                }
+                'a' -> moveCursorHome()
+                'e' -> moveCursorEnd()
+                'c' -> interruptActiveSession()
+                'l' -> clearActiveSession()
+                'd' -> handleCtrlD()
+                'z' -> currentSession()?.let { if (it.isRunning) engine.sendCtrlZ(it.id) }
                 'u' -> {
                     val cur = _inputField.value
                     val pos = cur.selection.start.coerceIn(0, cur.text.length)
                     setInput(cur.text.substring(pos), 0)
-                    return
                 }
                 'k' -> {
                     val cur = _inputField.value
                     val pos = cur.selection.start.coerceIn(0, cur.text.length)
                     setInput(cur.text.substring(0, pos), pos)
-                    return
                 }
-                'w' -> {
-                    deletePreviousWord()
-                    return
-                }
-                'p' -> {
-                    historyPrevious()
-                    return
-                }
-                'n' -> {
-                    historyNext()
-                    return
-                }
+                'w' -> deletePreviousWord()
+                'p' -> historyPrevious()
+                'n' -> historyNext()
+                else -> Unit // Do not insert raw character for unhandled Ctrl+<key>
             }
+            return
         }
         if (_altActive.value && newValue.text.length == prevText.length + 1) {
             val idx = (newValue.selection.start - 1).coerceIn(0, newValue.text.lastIndex)
             val ch = newValue.text[idx].lowercaseChar()
             _altActive.value = false
             when (ch) {
-                'b' -> {
-                    moveCursorWordLeft()
-                    return
-                }
-                'f' -> {
-                    moveCursorWordRight()
-                    return
-                }
+                'b' -> moveCursorWordLeft()
+                'f' -> moveCursorWordRight()
+                else -> Unit // Do not insert raw character for unhandled Alt+<key>
             }
+            return
         }
         _inputText.value = newValue.text
         _inputField.value = newValue
@@ -1061,10 +1051,14 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun startBootstrapDownload(streamToTerminal: Boolean = true) {
+    fun startBootstrapDownload(
+        streamToTerminal: Boolean = true,
+        expectedSha256: String? = null,
+    ) {
         if (bootstrapJob?.isActive == true) return
         val arch = _selectedArch.value
         val mirror = preferences.value.bootstrapMirrorBaseUrl
+        val pinnedSha = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
         _bootstrapLogs.value = emptyList()
         _integrityReport.value = null
         _symlinksPreview.value = emptyList()
@@ -1072,6 +1066,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             val result = bootstrapManager.downloadAndInstall(
                 arch = arch,
                 mirrorBaseUrl = mirror,
+                expectedSha256 = pinnedSha,
                 onPhase = { _bootstrapPhase.value = it },
                 onLog = { msg ->
                     _bootstrapLogs.update { (it + msg).takeLast(200) }
@@ -1096,9 +1091,13 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importLocalBootstrapZip(uri: Uri) {
+    fun importLocalBootstrapZip(
+        uri: Uri,
+        expectedSha256: String? = null,
+    ) {
         if (bootstrapJob?.isActive == true) return
         val arch = _selectedArch.value
+        val pinnedSha = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
         _bootstrapLogs.value = emptyList()
         _integrityReport.value = null
         bootstrapJob = viewModelScope.launch {
@@ -1106,6 +1105,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 bootstrapManager.installFromLocalUri(
                     uri = uri,
                     arch = arch,
+                    expectedSha256 = pinnedSha,
                     onPhase = { _bootstrapPhase.value = it },
                     onLog = { msg -> _bootstrapLogs.update { (it + msg).takeLast(200) } },
                 )

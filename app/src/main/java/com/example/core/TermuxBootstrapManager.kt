@@ -38,6 +38,37 @@ class TermuxBootstrapManager(private val context: Context) {
         const val TERMUX_OLD_PREFIX_ALT = "/data/user/0/com.termux/files/usr"
         const val TERMUX_OLD_HOME_ALT = "/data/user/0/com.termux/files/home"
         private const val MAX_PATCH_FILE_BYTES = 2L * 1024L * 1024L
+        private const val MAX_EXTRACTED_TOTAL_BYTES = 1024L * 1024L * 1024L // 1 GiB
+        private const val MAX_SINGLE_ENTRY_BYTES = 256L * 1024L * 1024L // 256 MiB
+        private const val MAX_SYMLINKS_FILE_BYTES = 8L * 1024L * 1024L // 8 MiB
+    }
+
+    private fun hasParentTraversalSegment(path: String): Boolean {
+        return path.replace('\\', '/')
+            .split('/')
+            .any { it == ".." }
+    }
+
+    private fun verifySha256OrWarn(
+        actualSha256: String,
+        expectedSha256: String?,
+        sourceLabel: String,
+        onPhase: (BootstrapPhase) -> Unit,
+        onLog: (String) -> Unit,
+    ): Result<Unit> {
+        val pinned = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (pinned != null) {
+            if (actualSha256 != pinned) {
+                val msg = "SHA-256 mismatch! Expected $pinned but got $actualSha256"
+                onLog("[ERR] $msg")
+                onPhase(BootstrapPhase.Failed(msg))
+                return Result.failure(SecurityException(msg))
+            }
+            onLog("[OK] SHA-256 verified against pinned checksum.")
+        } else {
+            onLog("[WARN] No pinned SHA-256 configured for $sourceLabel; digest recorded for audit (verification skipped).")
+        }
+        return Result.success(Unit)
     }
 
     private val httpClient: OkHttpClient by lazy {
@@ -161,18 +192,16 @@ class TermuxBootstrapManager(private val context: Context) {
                 val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 onLog("[OK] Downloaded ${DeviceSpecs.formatBytes(bytesRead)}")
                 onLog("[SHA256] $sha256")
-                val pinned = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-                if (pinned != null) {
-                    if (sha256 != pinned) {
-                        val msg = "SHA-256 mismatch! Expected $pinned but got $sha256"
-                        cacheZipFile.delete()
-                        onLog("[ERR] $msg")
-                        onPhase(BootstrapPhase.Failed(msg))
-                        return@withContext Result.failure(SecurityException(msg))
-                    }
-                    onLog("[OK] SHA-256 verified against pinned checksum.")
-                } else {
-                    onLog("[WARN] No pinned SHA-256 configured for this mirror; digest recorded for audit (verification skipped).")
+                val shaCheck = verifySha256OrWarn(
+                    actualSha256 = sha256,
+                    expectedSha256 = expectedSha256,
+                    sourceLabel = "this mirror",
+                    onPhase = onPhase,
+                    onLog = onLog,
+                )
+                if (shaCheck.isFailure) {
+                    cacheZipFile.delete()
+                    return@withContext Result.failure(shaCheck.exceptionOrNull()!!)
                 }
 
                 val info = installFromZipFile(
@@ -203,6 +232,7 @@ class TermuxBootstrapManager(private val context: Context) {
     suspend fun installFromLocalUri(
         uri: Uri,
         arch: TermuxArch,
+        expectedSha256: String? = null,
         onPhase: (BootstrapPhase) -> Unit,
         onLog: (String) -> Unit,
     ): Result<BootstrapInstallInfo> = withContext(Dispatchers.IO) {
@@ -231,7 +261,19 @@ class TermuxBootstrapManager(private val context: Context) {
             }
 
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-            onLog("[OK] Imported ${DeviceSpecs.formatBytes(bytesRead)} · SHA-256: ${sha256.take(16)}…")
+            onLog("[OK] Imported ${DeviceSpecs.formatBytes(bytesRead)} · SHA-256: $sha256")
+            val shaCheck = verifySha256OrWarn(
+                actualSha256 = sha256,
+                expectedSha256 = expectedSha256,
+                sourceLabel = "local archive",
+                onPhase = onPhase,
+                onLog = onLog,
+            )
+            if (shaCheck.isFailure) {
+                cacheZipFile.delete()
+                return@withContext Result.failure(shaCheck.exceptionOrNull()!!)
+            }
+
             val info = installFromZipFile(
                 zipFile = cacheZipFile,
                 arch = arch,
@@ -268,6 +310,7 @@ class TermuxBootstrapManager(private val context: Context) {
         val canonicalStaging = stagingDir.canonicalPath + File.separator
 
         var extractedCount = 0
+        var totalExtractedBytes = 0L
         val symlinks = mutableListOf<Pair<String, String>>()
         val buffer = ByteArray(16 * 1024)
 
@@ -287,7 +330,19 @@ class TermuxBootstrapManager(private val context: Context) {
                     }
 
                     if (entryName == "SYMLINKS.txt") {
-                        val content = zis.readBytes().toString(Charsets.UTF_8)
+                        val outStream = java.io.ByteArrayOutputStream()
+                        var symBytes = 0L
+                        while (true) {
+                            val read = zis.read(buffer)
+                            if (read == -1) break
+                            symBytes += read
+                            totalExtractedBytes += read
+                            if (symBytes > MAX_SYMLINKS_FILE_BYTES || totalExtractedBytes > MAX_EXTRACTED_TOTAL_BYTES) {
+                                throw SecurityException("SYMLINKS.txt or archive exceeded safe extraction limit.")
+                            }
+                            outStream.write(buffer, 0, read)
+                        }
+                        val content = outStream.toString(Charsets.UTF_8.name())
                         val outSym = File(stagingDir, "SYMLINKS.txt")
                         outSym.writeText(content)
                         content.lineSequence().forEach { line ->
@@ -298,6 +353,11 @@ class TermuxBootstrapManager(private val context: Context) {
                             }
                         }
                         onLog("[INFO] Found SYMLINKS.txt (${symlinks.size} symbolic links declared)")
+                        zis.closeEntry()
+                        continue
+                    }
+
+                    if (hasParentTraversalSegment(entryName)) {
                         zis.closeEntry()
                         continue
                     }
@@ -313,10 +373,19 @@ class TermuxBootstrapManager(private val context: Context) {
                         targetFile.mkdirs()
                     } else {
                         targetFile.parentFile?.mkdirs()
+                        var entryBytes = 0L
                         FileOutputStream(targetFile).use { fos ->
                             while (true) {
                                 val read = zis.read(buffer)
                                 if (read == -1) break
+                                entryBytes += read
+                                totalExtractedBytes += read
+                                if (entryBytes > MAX_SINGLE_ENTRY_BYTES) {
+                                    throw SecurityException("Entry '$entryName' exceeded maximum allowed size (possible zip bomb).")
+                                }
+                                if (totalExtractedBytes > MAX_EXTRACTED_TOTAL_BYTES) {
+                                    throw SecurityException("Bootstrap archive exceeded maximum total extracted size (possible zip bomb).")
+                                }
                                 fos.write(buffer, 0, read)
                             }
                         }
@@ -366,7 +435,7 @@ class TermuxBootstrapManager(private val context: Context) {
             if (target != rawTarget) rewrittenLinks++
             val linkFile = File(stagingDir, linkPath)
             val safeLink = !linkPath.startsWith("/") &&
-                !linkPath.contains("..") &&
+                !hasParentTraversalSegment(linkPath) &&
                 runCatching {
                     val parentCanonical = linkFile.parentFile?.canonicalPath ?: return@runCatching false
                     val stagingCanonical = stagingDir.canonicalPath
@@ -422,27 +491,53 @@ class TermuxBootstrapManager(private val context: Context) {
         if (hadExistingPrefix) {
             onLog("[INFO] Moving previous PREFIX to temporary backup for atomic swap…")
             if (!prefixDir.renameTo(backupDir)) {
+                stagingDir.deleteRecursively()
                 throw IllegalStateException("Could not back up existing PREFIX directory at ${prefixDir.absolutePath}")
             }
         }
         if (!stagingDir.renameTo(prefixDir)) {
+            stagingDir.deleteRecursively()
             if (hadExistingPrefix && backupDir.exists()) {
-                backupDir.renameTo(prefixDir)
-                onLog("[WARN] Rolled back previous PREFIX after staging swap failed.")
+                val restored = backupDir.renameTo(prefixDir)
+                if (restored) {
+                    onLog("[WARN] Rolled back previous PREFIX after staging swap failed.")
+                } else {
+                    onLog("[ERR] Failed to roll back previous PREFIX from ${backupDir.absolutePath}")
+                }
             }
             throw IllegalStateException("Could not move staged Termux PREFIX into ${prefixDir.absolutePath}")
         }
-        if (hadExistingPrefix && backupDir.exists()) {
-            backupDir.deleteRecursively()
+
+        try {
+            tmpDir.mkdirs()
+
+            val patchedFiles = rewritePrefixInTextFiles(prefixDir, targetPrefix, targetHome)
+            onLog("[OK] Rewrote Termux prefix/shebang paths in $patchedFiles scripts & config files.")
+
+            writeAptConfig(arch)
+            writeDefaultProfiles(arch)
+            patchMarkerFile.writeText(targetPrefix)
+
+            if (hadExistingPrefix && backupDir.exists()) {
+                backupDir.deleteRecursively()
+            }
+        } catch (e: Throwable) {
+            if (prefixDir.exists()) {
+                prefixDir.deleteRecursively()
+            }
+            if (hadExistingPrefix && backupDir.exists()) {
+                val restored = backupDir.renameTo(prefixDir)
+                if (restored) {
+                    onLog("[WARN] Rolled back previous PREFIX after post-swap configuration failed.")
+                } else {
+                    onLog("[ERR] Failed to roll back previous PREFIX from ${backupDir.absolutePath}")
+                }
+            }
+            if (stagingDir.exists()) {
+                stagingDir.deleteRecursively()
+            }
+            throw e
         }
-        tmpDir.mkdirs()
-
-        val patchedFiles = rewritePrefixInTextFiles(prefixDir, targetPrefix, targetHome)
-        onLog("[OK] Rewrote Termux prefix/shebang paths in $patchedFiles scripts & config files.")
-
-        writeAptConfig(arch)
-        writeDefaultProfiles(arch)
-        patchMarkerFile.writeText(targetPrefix)
 
         val bashOrSh = listOf(File(prefixDir, "bin/bash"), File(prefixDir, "bin/sh")).firstOrNull { it.exists() }
         val nativeExecSupported = bashOrSh?.let { probeExec(it) } ?: false

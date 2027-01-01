@@ -18,6 +18,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -97,19 +98,59 @@ private class NativePtyTransport(
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
         .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
     private var pendingBytes = ByteArray(0)
-    @Volatile private var closed = false
     private val pendingChars = StringBuilder()
 
+    // AtomicBoolean prevents concurrent destroy() double-close or recycled-PID signaling.
+    // fdLock + activeIoCount ensures closePty() never runs while readPty()/writePty()/resizePty()
+    // is actively using masterFd (without holding fdLock across blocking read() calls).
+    private val closed = AtomicBoolean(false)
+    private val fdLock = Any()
+    private var fdClosed = false
+    private var activeIoCount = 0
+
+    private fun acquireFdForIo(): Boolean = synchronized(fdLock) {
+        if (closed.get() || fdClosed) return false
+        activeIoCount++
+        true
+    }
+
+    private fun releaseFdForIo() {
+        val closeNow: Boolean
+        synchronized(fdLock) {
+            activeIoCount--
+            closeNow = closed.get() && !fdClosed && activeIoCount == 0
+            if (closeNow) fdClosed = true
+        }
+        if (closeNow) {
+            NativeTerminalBridge.closePty(masterFd)
+        }
+    }
+
+    private fun tryCloseFdNow() {
+        val closeNow: Boolean
+        synchronized(fdLock) {
+            closeNow = !fdClosed && activeIoCount == 0
+            if (closeNow) fdClosed = true
+        }
+        if (closeNow) {
+            NativeTerminalBridge.closePty(masterFd)
+        }
+    }
+
     override fun isAlive(): Boolean {
-        if (closed) return false
+        if (closed.get()) return false
         return NativeTerminalBridge.waitForExit(childPid, noHang = true) == NativeTerminalBridge.PTY_STILL_RUNNING
     }
 
     override fun writeText(text: String) {
-        if (closed) throw IllegalStateException("PTY closed")
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        val written = NativeTerminalBridge.writePty(masterFd, bytes, bytes.size)
-        if (written < 0) throw IllegalStateException("PTY write error $written")
+        if (!acquireFdForIo()) throw IllegalStateException("PTY closed")
+        try {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val written = NativeTerminalBridge.writePty(masterFd, bytes, bytes.size)
+            if (written < 0) throw IllegalStateException("PTY write error $written")
+        } finally {
+            releaseFdForIo()
+        }
     }
 
     override fun readInto(buf: CharArray): Int {
@@ -119,9 +160,13 @@ private class NativePtyTransport(
             pendingChars.delete(0, take)
             return take
         }
-        if (closed) return -1
         while (true) {
-            val n = NativeTerminalBridge.readPty(masterFd, byteBuf, byteBuf.size)
+            if (!acquireFdForIo()) return -1
+            val n = try {
+                NativeTerminalBridge.readPty(masterFd, byteBuf, byteBuf.size)
+            } finally {
+                releaseFdForIo()
+            }
             if (n <= 0) {
                 if (pendingBytes.isNotEmpty()) {
                     val tail = String(pendingBytes, Charsets.UTF_8)
@@ -160,29 +205,56 @@ private class NativePtyTransport(
     }
 
     override fun resize(rows: Int, cols: Int) {
-        if (!closed) {
+        if (!acquireFdForIo()) return
+        try {
             NativeTerminalBridge.resizePty(masterFd, rows, cols)
+        } finally {
+            releaseFdForIo()
         }
     }
 
     override fun interrupt(isRunning: Boolean) {
-        if (!closed) {
+        if (!acquireFdForIo()) return
+        try {
             // Send real ^C into the PTY line discipline (SIGINT to foreground group)
             val ctrlC = byteArrayOf(0x03)
             NativeTerminalBridge.writePty(masterFd, ctrlC, 1)
-            if (!isRunning) {
+            if (isRunning) {
                 NativeTerminalBridge.sendSignal(childPid, 2) // SIGINT
+            }
+        } finally {
+            releaseFdForIo()
+        }
+    }
+
+    private fun awaitExitBounded(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val status = NativeTerminalBridge.waitForExit(childPid, noHang = true)
+            if (status != NativeTerminalBridge.PTY_STILL_RUNNING) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            try {
+                Thread.sleep(20L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
             }
         }
     }
 
     override fun destroy() {
-        if (closed) return
-        closed = true
-        NativeTerminalBridge.sendSignal(childPid, 1) // SIGHUP
-        NativeTerminalBridge.sendSignal(childPid, 15) // SIGTERM
-        NativeTerminalBridge.closePty(masterFd)
-        NativeTerminalBridge.waitForExit(childPid, noHang = true)
+        if (!closed.compareAndSet(false, true)) return
+        // Politely terminate process group first, then escalate to SIGKILL to avoid zombies
+        // and unblock any reader waiting on the master PTY slave side.
+        if (NativeTerminalBridge.waitForExit(childPid, noHang = true) == NativeTerminalBridge.PTY_STILL_RUNNING) {
+            NativeTerminalBridge.sendSignal(childPid, 1) // SIGHUP
+            NativeTerminalBridge.sendSignal(childPid, 15) // SIGTERM
+            if (!awaitExitBounded(300L)) {
+                NativeTerminalBridge.sendSignal(childPid, 9) // SIGKILL
+                awaitExitBounded(250L)
+            }
+        }
+        tryCloseFdNow()
     }
 }
 
@@ -218,6 +290,10 @@ class TerminalEngine(
         "la", "cat", "python", "python3", "mkdir", "touch", "rm", "cp", "mv",
         "grep", "find", "uname", "read", "df", "env", "ps", "ping", "getprop",
         "date", "uptime", "id", "alias",
+    )
+
+    private val handledArgBuiltins = setOf(
+        "theme", "termux-open-url", "termux-clipboard-set", "termux-toast", "termux-vibrate",
     )
 
     fun nextId(): Long = lineIdGenerator.incrementAndGet()
@@ -270,9 +346,21 @@ class TerminalEngine(
     ): BuiltinResult {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return BuiltinResult.Output(emptyList())
-        val tokens = tokenizeCommand(trimmed)
-        if (tokens.isEmpty()) return BuiltinResult.Output(emptyList())
-        val cmd = tokens[0]
+        val tokenized = tokenizeCommandStrict(trimmed)
+        if (tokenized.tokens.isEmpty()) return BuiltinResult.Output(emptyList())
+        val cmd = tokenized.tokens[0]
+        if (tokenized.unclosedQuote != null && cmd in handledArgBuiltins) {
+            return BuiltinResult.Output(
+                listOf(
+                    TerminalLine(
+                        nextId(),
+                        "\u001B[31msyntax error: unclosed quote (${tokenized.unclosedQuote}) in '$cmd'\u001B[0m",
+                        LineKind.ERROR,
+                    ),
+                ),
+            )
+        }
+        val tokens = tokenized.tokens
         val args = tokens.drop(1)
         val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
         val rawArg = if (firstSpace == -1) "" else trimmed.substring(firstSpace + 1).trim()
@@ -915,10 +1003,17 @@ class TerminalEngine(
         return s
     }
 
+    data class TokenizeResult(
+        val tokens: List<String>,
+        val unclosedQuote: Char? = null,
+    )
+
     /**
-     * Quote-aware command tokenizer honoring single quotes, double quotes, and backslash escapes.
+     * Quote-aware POSIX command tokenizer honoring single quotes, double quotes,
+     * POSIX double-quote backslash rules (`$`, `` ` ``, `"`, `\`, `\n`), trailing backslashes,
+     * and reporting any unclosed quote cleanly.
      */
-    fun tokenizeCommand(input: String): List<String> {
+    fun tokenizeCommandStrict(input: String): TokenizeResult {
         val tokens = mutableListOf<String>()
         val current = StringBuilder()
         var inSingle = false
@@ -928,7 +1023,19 @@ class TerminalEngine(
         for (ch in input) {
             when {
                 escaped -> {
-                    current.append(ch)
+                    if (inDouble) {
+                        when (ch) {
+                            '$', '`', '"', '\\' -> current.append(ch)
+                            '\n' -> {
+                                // Line continuation inside double quotes: omit both \ and newline
+                            }
+                            else -> current.append('\\').append(ch)
+                        }
+                    } else {
+                        if (ch != '\n') {
+                            current.append(ch)
+                        }
+                    }
                     hasToken = true
                     escaped = false
                 }
@@ -957,9 +1064,24 @@ class TerminalEngine(
                 }
             }
         }
+        if (escaped) {
+            // Preserve literal trailing backslash instead of silently dropping it
+            current.append('\\')
+            hasToken = true
+        }
         if (hasToken) tokens.add(current.toString())
-        return tokens
+        val unclosed = when {
+            inSingle -> '\''
+            inDouble -> '"'
+            else -> null
+        }
+        return TokenizeResult(tokens = tokens, unclosedQuote = unclosed)
     }
+
+    /**
+     * Quote-aware command tokenizer returning the parsed token list.
+     */
+    fun tokenizeCommand(input: String): List<String> = tokenizeCommandStrict(input).tokens
 
     /**
      * Returns the start index in [input] of the trailing argument token, respecting quotes.

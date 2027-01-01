@@ -388,6 +388,20 @@ fun TerminalScreen(
                 Modifier.horizontalScroll(rememberScrollState())
             }
 
+            val parsedLines = remember(lines, colors.id) {
+                var state = com.example.core.AnsiState.DEFAULT
+                lines.map { line ->
+                    if (line.kind == LineKind.COMMAND || line.kind == LineKind.SYSTEM || line.kind == LineKind.BANNER) {
+                        state = com.example.core.AnsiState.DEFAULT
+                        AnsiParser.parse(line.text, colors)
+                    } else {
+                        val (annotated, nextState) = AnsiParser.parseWithState(line.text, colors, state)
+                        state = nextState
+                        annotated
+                    }
+                }
+            }
+
             SelectionContainer {
                 LazyColumn(
                     state = listState,
@@ -398,7 +412,8 @@ fun TerminalScreen(
                         .testTag("terminal_output_list"),
                     verticalArrangement = Arrangement.spacedBy(1.5.dp),
                 ) {
-                    items(items = lines, key = { it.id }) { line ->
+                    items(count = lines.size, key = { idx -> lines[idx].id }) { idx ->
+                        val line = lines[idx]
                         val baseColor = when (line.kind) {
                             LineKind.COMMAND -> colors.promptUser
                             LineKind.ERROR -> colors.ansi[1]
@@ -406,9 +421,7 @@ fun TerminalScreen(
                             LineKind.BANNER -> colors.accent
                             LineKind.NORMAL -> colors.foreground
                         }
-                        val annotated = remember(line.text, colors.id) {
-                            AnsiParser.parse(line.text, colors)
-                        }
+                        val annotated = parsedLines[idx]
                         val isMatch = cleanQuery.isNotEmpty() &&
                             AnsiParser.stripAnsi(line.text).contains(cleanQuery, ignoreCase = true)
                         val rowModifier = if (preferences.lineWrap) {

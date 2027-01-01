@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -42,19 +43,91 @@ static void configure_pty_termios(int fd) {
     }
 }
 
+struct tp_linux_dirent64 {
+    uint64_t       d_ino;
+    int64_t        d_off;
+    unsigned short d_reclen;
+    unsigned char  d_type;
+    char           d_name[];
+};
+
+static int parse_nonneg_fd(const char* name) {
+    if (name == NULL || name[0] < '0' || name[0] > '9') {
+        return -1;
+    }
+    int fd = 0;
+    for (const char* p = name; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') {
+            return -1;
+        }
+        int digit = *p - '0';
+        if (fd > (2147483647 - digit) / 10) {
+            return -1;
+        }
+        fd = fd * 10 + digit;
+    }
+    return fd;
+}
+
 static void close_inherited_fds(void) {
 #ifdef __NR_close_range
     if (syscall(__NR_close_range, (unsigned int)(STDERR_FILENO + 1), ~0U, 0U) == 0) {
         return;
     }
 #endif
+
+#ifdef __NR_getdents64
+    int dir_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd >= 0) {
+        _Alignas(8) char buf[4096];
+        for (;;) {
+            long nread = syscall(__NR_getdents64, dir_fd, buf, sizeof(buf));
+            if (nread <= 0) {
+                break;
+            }
+            for (long pos = 0; pos < nread; ) {
+                const struct tp_linux_dirent64* entry =
+                    (const struct tp_linux_dirent64*)(buf + pos);
+                if (entry->d_reclen == 0) {
+                    break;
+                }
+                int fd = parse_nonneg_fd(entry->d_name);
+                if (fd > STDERR_FILENO && fd != dir_fd) {
+                    close(fd);
+                }
+                pos += entry->d_reclen;
+            }
+        }
+        close(dir_fd);
+        return;
+    }
+#endif
+
     long max_fd = sysconf(_SC_OPEN_MAX);
-    if (max_fd <= 0 || max_fd > 4096) {
-        max_fd = 1024;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+        if ((long)rl.rlim_cur > max_fd) {
+            max_fd = (long)rl.rlim_cur;
+        }
+    }
+    if (max_fd <= STDERR_FILENO) {
+        max_fd = 4096;
     }
     for (int fd = STDERR_FILENO + 1; fd < (int)max_fd; ++fd) {
         close(fd);
     }
+}
+
+static const char* lookup_home_from_envp(char* const envp[]) {
+    if (envp == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; envp[i] != NULL; ++i) {
+        if (strncmp(envp[i], "HOME=", 5) == 0) {
+            return envp[i] + 5;
+        }
+    }
+    return NULL;
 }
 
 int tp_pty_spawn(
@@ -152,7 +225,7 @@ int tp_pty_spawn(
 
         if (cwd != NULL && cwd[0] != '\0') {
             if (chdir(cwd) != 0) {
-                const char* fallback_home = getenv("HOME");
+                const char* fallback_home = lookup_home_from_envp(envp);
                 if (fallback_home == NULL || fallback_home[0] == '\0' || chdir(fallback_home) != 0) {
                     if (chdir("/") != 0) {
                         _exit(126);

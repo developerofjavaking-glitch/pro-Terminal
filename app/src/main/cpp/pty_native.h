@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-/** Distinct sentinel returned by tp_pty_wait() when no_hang != 0 and child is still alive. */
+/** Distinct sentinel returned by tp_pty_wait() when no_hang != 0 and child is still alive.
+ *  Must stay in sync with NativeTerminalBridge.PTY_STILL_RUNNING (-10000). */
 #define TP_PTY_STILL_RUNNING (-10000)
 
 /**
