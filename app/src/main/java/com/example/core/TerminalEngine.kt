@@ -6,16 +6,17 @@ import com.example.model.LineKind
 import com.example.model.ShellMode
 import com.example.model.TerminalLine
 import com.example.ui.theme.AllTerminalSchemes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -191,10 +192,11 @@ private class InteractiveShellSession(
     val isNativePty: Boolean,
     val shellBinary: String,
     @Volatile var workingDir: String,
-    @Volatile var activeToken: String? = null,
+    @Volatile var commandInFlight: Boolean = false,
     @Volatile var lastLineWasPartial: Boolean = false,
     @Volatile var lastLineId: Long = 0L,
     @Volatile var callbacks: ShellCommandCallbacks? = null,
+    val ready: CompletableDeferred<Unit> = CompletableDeferred(),
 )
 
 class TerminalEngine(
@@ -203,8 +205,7 @@ class TerminalEngine(
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeShells = ConcurrentHashMap<String, InteractiveShellSession>()
-    private val sentinelRegex = Regex("""\u001E__TP_DONE_([a-f0-9]{8})__:(\-?\d+):(.*)""")
-    private val fallbackSentinelRegex = Regex("""__TP_DONE_([a-f0-9]{8})__:(\-?\d+):(.*)""")
+    private val sentinelRegex = Regex("""\u001E__TP_DONE__:(\-?\d+):(.*)""")
     private val termRows = AtomicInteger(28)
     private val termCols = AtomicInteger(64)
 
@@ -441,9 +442,10 @@ class TerminalEngine(
     }
 
     /**
-     * Sends a command into the session's persistent interactive shell (C11 POSIX PTY when
-     * `libterminalpro.so` is loaded, otherwise persistent ProcessBuilder). Environment variables,
-     * `cd`, aliases, functions, and stdin all persist across commands just like Termux.
+     * Writes ONLY the user's command to the interactive shell's stdin — NEVER any trailing
+     * sentinel line! Completion is signaled cleanly by bash `PROMPT_COMMAND` (via `--rcfile`)
+     * or POSIX sh `PS1` (via `ENV`), so interactive prompts like `pkg install python` `[Y/n]`,
+     * `read`, `pip`, `git`, and REPLs receive 100% pure user stdin without ever aborting.
      */
     suspend fun executeCommandInShell(
         sessionId: String,
@@ -462,18 +464,20 @@ class TerminalEngine(
             return@withContext
         }
 
-        val token = UUID.randomUUID().toString().replace("-", "").take(8)
+        // Wait for the shell's initial startup prompt hook so it never finishes our first command early
+        withTimeoutOrNull(2500L) { shell.ready.await() }
+
         shell.callbacks = callbacks
-        shell.activeToken = token
+        shell.commandInFlight = true
         shell.lastLineWasPartial = false
 
         val normalizedCommand = expandHomeShorthand(command)
-        val wrapped = "$normalizedCommand\n__tp_ec=\$?; printf '\\036__TP_DONE_%s__:%d:%s\\n' '$token' \"\$__tp_ec\" \"\$PWD\"\n"
         try {
-            shell.transport.writeText(wrapped)
+            shell.transport.writeText("$normalizedCommand\n")
         } catch (e: Exception) {
             activeShells.remove(sessionId)
             shell.transport.destroy()
+            shell.commandInFlight = false
             callbacks.onAppendLine(
                 TerminalLine(nextId(), "\u001B[31m[shell pipe closed: ${e.localizedMessage ?: "resetting"}]\u001B[0m", LineKind.ERROR),
             )
@@ -512,7 +516,7 @@ class TerminalEngine(
     fun syncWorkingDir(sessionId: String, path: String) {
         val shell = activeShells[sessionId] ?: return
         shell.workingDir = path
-        if (shell.activeToken == null) {
+        if (!shell.commandInFlight) {
             ioScope.launch {
                 try {
                     val escaped = path.replace("'", "'\\''")
@@ -526,7 +530,7 @@ class TerminalEngine(
     fun interruptSession(sessionId: String) {
         val shell = activeShells[sessionId] ?: return
         val cb = shell.callbacks
-        val wasRunning = shell.activeToken != null
+        val wasRunning = shell.commandInFlight
         if (shell.isNativePty) {
             // In real POSIX PTY mode, ^C interrupts the foreground command while keeping shell state alive!
             ioScope.launch { shell.transport.interrupt(wasRunning) }
@@ -536,7 +540,7 @@ class TerminalEngine(
         } else {
             // Pipe fallback cannot deliver SIGINT to child group independently, so restart cleanly
             activeShells.remove(sessionId)
-            shell.activeToken = null
+            shell.commandInFlight = false
             shell.transport.interrupt(wasRunning)
             if (wasRunning && cb != null) {
                 cb.onAppendLine(TerminalLine(nextId(), "\u001B[33m^C\u001B[0m", LineKind.SYSTEM))
@@ -548,8 +552,8 @@ class TerminalEngine(
     fun terminateSessionProcess(sessionId: String) {
         val shell = activeShells.remove(sessionId) ?: return
         val cb = shell.callbacks
-        val wasRunning = shell.activeToken != null
-        shell.activeToken = null
+        val wasRunning = shell.commandInFlight
+        shell.commandInFlight = false
         shell.transport.destroy()
         if (wasRunning && cb != null) {
             cb.onAppendLine(TerminalLine(nextId(), "\u001B[33m[session terminated]\u001B[0m", LineKind.SYSTEM))
@@ -561,9 +565,51 @@ class TerminalEngine(
         activeShells.remove(sessionId)?.transport?.destroy()
     }
 
+    private fun writeShellInitFiles(useBash: Boolean): File {
+        bootstrapManager.tmpDir.mkdirs()
+        val colorFlag = if (useBash) " --color=auto" else ""
+        return if (useBash) {
+            File(bootstrapManager.tmpDir, ".tp_bashrc").apply {
+                writeText(
+                    """
+                    # Terminal Pro interactive bash hook (never touches stdin!)
+                    [ -f "${'$'}HOME/.bashrc" ] && . "${'$'}HOME/.bashrc"
+                    __tp_prompt_hook() {
+                        local __tp_ec=${'$'}?
+                        printf '\036__TP_DONE__:%d:%s\n' "${'$'}__tp_ec" "${'$'}PWD"
+                    }
+                    PROMPT_COMMAND='__tp_prompt_hook'
+                    PS1=''
+                    PS2=''
+                    PS4=''
+                    alias ls='ls$colorFlag' 2>/dev/null || true
+                    alias grep='grep$colorFlag' 2>/dev/null || true
+                    alias ll='ls -la$colorFlag' 2>/dev/null || true
+                    alias la='ls -a$colorFlag' 2>/dev/null || true
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8,
+                )
+            }
+        } else {
+            File(bootstrapManager.tmpDir, ".tp_shinit").apply {
+                writeText(
+                    """
+                    # Terminal Pro interactive POSIX sh hook (never touches stdin!)
+                    PS1='${'$'}(__tp_ec=${'$'}?; printf "\036__TP_DONE__:%d:%s\n" "${'$'}__tp_ec" "${'$'}PWD")'
+                    PS2=''
+                    alias ll='ls -la' 2>/dev/null || true
+                    alias la='ls -a' 2>/dev/null || true
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8,
+                )
+            }
+        }
+    }
+
     private fun buildEnvironmentMap(
         shellBinary: String,
         installInfo: BootstrapInstallInfo?,
+        shEnvFile: File?,
     ): LinkedHashMap<String, String> {
         val env = LinkedHashMap<String, String>(System.getenv())
         val prefixPath = bootstrapManager.prefixDir.absolutePath
@@ -578,6 +624,9 @@ class TerminalEngine(
         env["SHELL"] = shellBinary
         env["COLUMNS"] = termCols.get().toString()
         env["LINES"] = termRows.get().toString()
+        if (shEnvFile != null) {
+            env["ENV"] = shEnvFile.absolutePath
+        }
 
         val existingPath = env["PATH"] ?: "/system/bin:/system/xbin"
         val termuxBin = File(bootstrapManager.prefixDir, "bin").absolutePath
@@ -620,20 +669,32 @@ class TerminalEngine(
             installInfo?.nativeExecSupported == true &&
             (termuxBash.exists() || termuxSh.exists())
 
+        val isBash = useTermuxShell && termuxBash.exists()
         val shellBinary = when {
-            useTermuxShell && termuxBash.exists() -> termuxBash.absolutePath
+            isBash -> termuxBash.absolutePath
             useTermuxShell && termuxSh.exists() -> termuxSh.absolutePath
             else -> "/system/bin/sh"
         }
 
+        val initFile = writeShellInitFiles(useBash = isBash)
+        val cmdList = if (isBash) {
+            listOf(shellBinary, "--rcfile", initFile.absolutePath, "-i")
+        } else {
+            listOf(shellBinary, "-i")
+        }
+
         val dir = File(workingDir).takeIf { it.exists() && it.isDirectory } ?: bootstrapManager.homeDir
-        val envMap = buildEnvironmentMap(shellBinary, installInfo)
+        val envMap = buildEnvironmentMap(
+            shellBinary = shellBinary,
+            installInfo = installInfo,
+            shEnvFile = if (isBash) null else initFile,
+        )
 
         // Prefer real C11 POSIX PTY when libterminalpro.so is compiled in
         var transport: ShellTransport? = null
         var isNativePty = false
         if (NativeTerminalBridge.isLoaded) {
-            val argv = arrayOf(shellBinary)
+            val argv = cmdList.toTypedArray()
             val envp = envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
             val handle = NativeTerminalBridge.spawnPty(
                 cmd = shellBinary,
@@ -651,7 +712,7 @@ class TerminalEngine(
 
         if (transport == null) {
             val process = try {
-                ProcessBuilder(shellBinary)
+                ProcessBuilder(cmdList)
                     .directory(dir)
                     .redirectErrorStream(true)
                     .apply {
@@ -679,14 +740,6 @@ class TerminalEngine(
         )
         activeShells[sessionId] = session
         startStreamReader(session)
-
-        // Seed handy Termux-style aliases quietly inside the shell
-        ioScope.launch {
-            runCatching {
-                val colorFlag = if (useTermuxShell) " --color=auto" else ""
-                transport.writeText("alias ll='ls -la$colorFlag' la='ls -a$colorFlag' 2>/dev/null || true\n")
-            }
-        }
         return session
     }
 
@@ -695,21 +748,26 @@ class TerminalEngine(
             val charBuf = CharArray(2048)
             val lineBuf = StringBuilder()
 
+            fun isHarmlessInteractiveStartupNoise(text: String): Boolean {
+                return text.contains("cannot set terminal process group") ||
+                    text.contains("no job control in this shell") ||
+                    text.contains("can't access tty; job control turned off")
+            }
+
             fun flushLine(rawText: String, isPartial: Boolean) {
                 val cb = shell.callbacks ?: return
-                val token = shell.activeToken
-                if (token != null && !isPartial) {
-                    val match = sentinelRegex.find(rawText) ?: fallbackSentinelRegex.find(rawText)
-                    if (match != null && match.groupValues[1] == token) {
-                        val exitCode = match.groupValues[2].toIntOrNull() ?: 0
-                        val newPwd = match.groupValues[3].trim()
+                if (!isPartial) {
+                    val match = sentinelRegex.find(rawText)
+                    if (match != null) {
+                        val exitCode = match.groupValues[1].toIntOrNull() ?: 0
+                        val newPwd = match.groupValues[2].trim()
                         if (newPwd.isNotEmpty()) {
                             shell.workingDir = newPwd
                             cb.onWorkingDirChanged(newPwd)
                         }
                         val beforeMarker = rawText.substring(0, match.range.first)
                             .trimEnd('\u001E', '\r')
-                        if (beforeMarker.isNotEmpty()) {
+                        if (beforeMarker.isNotEmpty() && !isHarmlessInteractiveStartupNoise(beforeMarker)) {
                             val line = TerminalLine(
                                 if (shell.lastLineWasPartial) shell.lastLineId else nextId(),
                                 beforeMarker,
@@ -718,16 +776,20 @@ class TerminalEngine(
                             if (shell.lastLineWasPartial) cb.onReplaceLastLine(line) else cb.onAppendLine(line)
                         }
                         shell.lastLineWasPartial = false
-                        shell.activeToken = null
-                        cb.onCommandFinished(exitCode)
+                        if (!shell.ready.isCompleted) {
+                            shell.ready.complete(Unit)
+                            return
+                        }
+                        if (shell.commandInFlight) {
+                            shell.commandInFlight = false
+                            cb.onCommandFinished(exitCode)
+                        }
                         return
                     }
                 }
 
-                // Skip empty partial placeholder & echoed wrapper commands in PTY mode
                 if (rawText.isEmpty() && isPartial) return
-                if (shell.isNativePty && (rawText.contains("__tp_ec=") || rawText.contains("__TP_DONE_"))) return
-                if (shell.isNativePty && rawText.startsWith("alias ll='ls -la")) return
+                if (isHarmlessInteractiveStartupNoise(rawText)) return
 
                 val cleaned = rawText.replace("\u001E", "")
                 if (shell.lastLineWasPartial) {
@@ -767,7 +829,7 @@ class TerminalEngine(
                     }
                     if (lineBuf.isNotEmpty()) {
                         val partial = lineBuf.toString()
-                        if (!partial.contains("__TP_DONE_") && !partial.contains("\u001E") && !partial.contains("__tp_ec=")) {
+                        if (!partial.contains("__TP_DONE__") && !partial.contains("\u001E")) {
                             flushLine(partial, isPartial = true)
                         }
                     }
@@ -775,11 +837,12 @@ class TerminalEngine(
             } catch (_: Exception) {
                 // Process destroyed or stream closed
             } finally {
+                if (!shell.ready.isCompleted) shell.ready.complete(Unit)
                 shell.transport.destroy()
                 if (activeShells[shell.sessionId] === shell) {
                     activeShells.remove(shell.sessionId)
-                    if (shell.activeToken != null) {
-                        shell.activeToken = null
+                    if (shell.commandInFlight) {
+                        shell.commandInFlight = false
                         shell.callbacks?.onCommandFinished(0)
                     }
                 }

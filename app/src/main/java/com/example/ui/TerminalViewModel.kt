@@ -607,7 +607,14 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         val active = currentSession() ?: return
         // If a command is currently executing, route input directly to its live stdin (like Termux!)
         if (active.isRunning) {
-            appendLine(active.id, TerminalLine(engine.nextId(), cmd, LineKind.NORMAL))
+            if (!engine.isSessionUsingNativePty(active.id)) {
+                val last = active.lines.lastOrNull()
+                if (last != null && (last.text.trimEnd().endsWith("]") || last.text.trimEnd().endsWith(":") || last.text.trimEnd().endsWith("?"))) {
+                    replaceLastLine(active.id, last.copy(text = "${last.text}$cmd"))
+                } else {
+                    appendLine(active.id, TerminalLine(engine.nextId(), cmd, LineKind.NORMAL))
+                }
+            }
             engine.sendStdinLine(active.id, cmd)
             return
         }
