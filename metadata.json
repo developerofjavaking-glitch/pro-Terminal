@@ -1,0 +1,6 @@
+{
+  "name": "Terminal Pro",
+  "description": "A classic Android terminal emulator with an official Termux bootstrapper installer, multi-session shell engine, ANSI color rendering, and customizable themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
