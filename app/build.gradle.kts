@@ -12,6 +12,16 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val sdkRootDir = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+  val hasLocalNdk = sdkRootDir != null &&
+    file("$sdkRootDir/ndk").let { it.exists() && (it.listFiles()?.isNotEmpty() == true) } &&
+    file("$sdkRootDir/cmake").let { it.exists() && (it.listFiles()?.isNotEmpty() == true) }
+  val enableNativeBuild = (
+    project.findProperty("enableNativeBuild")?.toString()?.toBoolean() == true ||
+      System.getenv("TERMPRO_NATIVE_BUILD") == "true" ||
+      hasLocalNdk
+    )
+
   defaultConfig {
     applicationId = "ttkno.terminalrop.bdcreator.talha"
     minSdk = 24
@@ -20,6 +30,28 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    if (enableNativeBuild) {
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-std=c++17", "-O2")
+          cFlags += listOf("-std=c11", "-O2")
+          arguments += listOf("-DANDROID_STL=c++_static")
+        }
+      }
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+      }
+    }
+  }
+
+  if (enableNativeBuild) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

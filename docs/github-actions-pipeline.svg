@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 230" width="960" height="230">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 236" width="960" height="236">
   <defs>
     <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0A0E14"/>
@@ -6,78 +6,74 @@
     </linearGradient>
     <linearGradient id="lineFlow" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#39D353"/>
-      <stop offset="50%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#A78BFA"/>
+      <stop offset="40%" stop-color="#22D3EE"/>
+      <stop offset="75%" stop-color="#FF4757"/>
+      <stop offset="100%" stop-color="#39D353"/>
     </linearGradient>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#39D353"/>
-    </marker>
   </defs>
 
-  <rect width="960" height="230" rx="16" fill="url(#pipeBg)" stroke="#1E2B3A" stroke-width="1.5"/>
+  <rect width="960" height="236" rx="16" fill="url(#pipeBg)" stroke="#1E2B3A" stroke-width="1.5"/>
 
-  <text x="34" y="34" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#39D353" letter-spacing="1.8">GITHUB ACTIONS · DIRECT APK PIPELINE</text>
-  <rect x="752" y="18" width="174" height="24" rx="12" fill="#10291B" stroke="#39D353" stroke-opacity="0.5"/>
-  <circle cx="768" cy="30" r="4" fill="#39D353"/>
-  <text x="780" y="34" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">build.yml · FIXED</text>
+  <text x="34" y="34" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#39D353" letter-spacing="1.6">GITHUB ACTIONS · C/C++ NDK APK + RAR AUTO-RELEASE</text>
+  <rect x="738" y="18" width="188" height="24" rx="12" fill="#10291B" stroke="#39D353" stroke-opacity="0.5"/>
+  <circle cx="754" cy="30" r="4" fill="#39D353"/>
+  <text x="766" y="34" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">build.yml · NDK v2</text>
 
-  <!-- Connector rail -->
-  <line x1="95" y1="115" x2="865" y2="115" stroke="url(#lineFlow)" stroke-width="2.5" stroke-dasharray="6 5" opacity="0.7"/>
+  <line x1="95" y1="116" x2="865" y2="116" stroke="url(#lineFlow)" stroke-width="2.5" stroke-dasharray="6 5" opacity="0.75"/>
 
   <!-- Step 1 -->
   <g transform="translate(26, 68)">
-    <rect width="136" height="96" rx="11" fill="#141C27" stroke="#39D353" stroke-width="1.2"/>
+    <rect width="136" height="98" rx="11" fill="#141C27" stroke="#39D353" stroke-width="1.2"/>
     <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">STEP 01</text>
     <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Push / Tag</text>
-    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#8B9EB3">main · v* · manual</text>
-    <circle cx="68" cy="96" r="5" fill="#39D353"/>
+    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#8B9EB3">main · v* · manual</text>
+    <circle cx="68" cy="98" r="5" fill="#39D353"/>
   </g>
 
   <!-- Step 2 -->
   <g transform="translate(180, 68)">
-    <rect width="136" height="96" rx="11" fill="#141C27" stroke="#22D3EE" stroke-width="1.2"/>
+    <rect width="136" height="98" rx="11" fill="#141C27" stroke="#22D3EE" stroke-width="1.2"/>
     <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#22D3EE">STEP 02</text>
-    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">JDK 17 (v5)</text>
-    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#8B9EB3">Temurin · setup-java</text>
-    <circle cx="68" cy="96" r="5" fill="#22D3EE"/>
+    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">SDK + NDK</text>
+    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#8B9EB3">CMake 3.22 · JDK 17</text>
+    <circle cx="68" cy="98" r="5" fill="#22D3EE"/>
   </g>
 
   <!-- Step 3 -->
   <g transform="translate(334, 68)">
-    <rect width="136" height="96" rx="11" fill="#141C27" stroke="#39D353" stroke-width="1.2"/>
-    <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">STEP 03</text>
-    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Android SDK</text>
-    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#8B9EB3">preinstalled · licenses</text>
-    <circle cx="68" cy="96" r="5" fill="#39D353"/>
+    <rect width="136" height="98" rx="11" fill="#231217" stroke="#FF4757" stroke-width="1.3"/>
+    <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#FF6B7A">STEP 03</text>
+    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">C11 + C++17</text>
+    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#FFB3BA">libterminalpro.so</text>
+    <circle cx="68" cy="98" r="5" fill="#FF4757"/>
   </g>
 
   <!-- Step 4 -->
   <g transform="translate(488, 68)">
-    <rect width="136" height="96" rx="11" fill="#141C27" stroke="#FBBF24" stroke-width="1.2"/>
+    <rect width="136" height="98" rx="11" fill="#141C27" stroke="#FBBF24" stroke-width="1.2"/>
     <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#FBBF24">STEP 04</text>
-    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Gradle Build</text>
-    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#8B9EB3">cached · debug/rel</text>
-    <circle cx="68" cy="96" r="5" fill="#FBBF24"/>
+    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Verify .so</text>
+    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#8B9EB3">4 ABIs in APK</text>
+    <circle cx="68" cy="98" r="5" fill="#FBBF24"/>
   </g>
 
   <!-- Step 5 -->
   <g transform="translate(642, 68)">
-    <rect width="136" height="96" rx="11" fill="#141C27" stroke="#FB7185" stroke-width="1.2"/>
-    <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#FB7185">STEP 05</text>
-    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Sign &amp; Verify</text>
-    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#8B9EB3">keystore · summary</text>
-    <circle cx="68" cy="96" r="5" fill="#FB7185"/>
+    <rect width="136" height="98" rx="11" fill="#141C27" stroke="#A78BFA" stroke-width="1.2"/>
+    <text x="68" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#A78BFA">STEP 05</text>
+    <text x="68" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#E6EDF3">Pack RAR</text>
+    <text x="68" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#8B9EB3">SHA-256 · notes</text>
+    <circle cx="68" cy="98" r="5" fill="#A78BFA"/>
   </g>
 
   <!-- Step 6 -->
   <g transform="translate(796, 68)">
-    <rect width="138" height="96" rx="11" fill="#10291B" stroke="#39D353" stroke-width="1.5"/>
-    <text x="69" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">OUTPUT</text>
-    <text x="69" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Direct APK</text>
-    <text x="69" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#39D353">Artifact + Release</text>
-    <circle cx="69" cy="96" r="5" fill="#39D353"/>
+    <rect width="138" height="98" rx="11" fill="#10291B" stroke="#39D353" stroke-width="1.5"/>
+    <text x="69" y="28" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#39D353">RELEASE</text>
+    <text x="69" y="52" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">APK + RAR</text>
+    <text x="69" y="72" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.2" fill="#39D353">Tag · Title · Notes</text>
+    <circle cx="69" cy="98" r="5" fill="#39D353"/>
   </g>
 
-  <!-- Footer caption -->
-  <text x="480" y="202" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7C91A8">No deprecated android-actions/setup-android · Uses Ubuntu runner's preinstalled cmdline-tools/latest · Cancels stale runs</text>
+  <text x="480" y="206" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7C91A8">Compiles C11/C++17 via Android NDK + CMake 3.22.1 · Verifies bundled ABIs · Publishes APK &amp; RAR to GitHub Releases</text>
 </svg>

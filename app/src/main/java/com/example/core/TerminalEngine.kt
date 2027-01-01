@@ -568,6 +568,7 @@ class TerminalEngine(
             add("Package name : ${d.packageName}")
             add("TERMUX_APP   : Terminal Pro v1.0")
             add("Shell Engine : Persistent Interactive (stdin/stdout)")
+            add("Native Core  : ${NativeTerminalBridge.engineLabel()}")
             add("PREFIX       : ${d.prefixPath}")
             add("HOME         : ${d.homePath}")
             add("TMPDIR       : ${d.prefixPath}/tmp")

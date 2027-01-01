@@ -1,4 +1,4 @@
-name: Build Terminal Pro APK
+name: Build Terminal Pro APK (C/C++ NDK)
 
 on:
   push:
@@ -16,6 +16,11 @@ on:
         options:
           - debug
           - release
+      enable_native_cpp:
+        description: 'Compile native C11/C++17 library (libterminalpro.so)'
+        required: false
+        default: true
+        type: boolean
       release_tag:
         description: 'Optional custom release tag (leave empty for auto tag)'
         required: false
@@ -36,9 +41,9 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Direct Android APK & Publish Release
+    name: Build Native C/C++ APK & Publish Release
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -52,8 +57,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Configure preinstalled Android SDK & accept licenses
+      - name: Configure preinstalled Android SDK, NDK & CMake
         shell: bash
+        env:
+          ENABLE_NATIVE_INPUT: ${{ github.event.inputs.enable_native_cpp }}
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
@@ -85,6 +92,34 @@ jobs:
           set -o pipefail
 
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools"
+
+          NATIVE_FLAG="true"
+          if [ "$ENABLE_NATIVE_INPUT" = "false" ]; then
+            NATIVE_FLAG="false"
+          fi
+          echo "TERMPRO_NATIVE_BUILD=${NATIVE_FLAG}" >> "$GITHUB_ENV"
+
+          if [ "$NATIVE_FLAG" = "true" ]; then
+            if [ -d "${SDK_ROOT}/cmake/3.22.1" ]; then
+              echo "CMake 3.22.1 already preinstalled"
+            else
+              echo "Installing CMake 3.22.1 for C11/C++17 native build..."
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmake;3.22.1"
+            fi
+
+            NDK_DIR=""
+            if [ -d "${SDK_ROOT}/ndk" ]; then
+              NDK_DIR="$(find "${SDK_ROOT}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            fi
+            if [ -z "$NDK_DIR" ]; then
+              echo "Installing Android NDK 27.2.12479018..."
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018"
+              NDK_DIR="${SDK_ROOT}/ndk/27.2.12479018"
+            fi
+            echo "Using Android NDK: ${NDK_DIR}"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+          fi
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -120,7 +155,7 @@ jobs:
           if [ -n "$INPUT_TITLE" ]; then
             TITLE="$INPUT_TITLE"
           else
-            TITLE="Terminal Pro ${TAG} (${VARIANT^} APK + RAR)"
+            TITLE="Terminal Pro ${TAG} (${VARIANT^} C/C++ APK + RAR)"
           fi
 
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
@@ -159,13 +194,13 @@ jobs:
             echo "cmd=gradle" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Debug APK
+      - name: Build Debug APK (with C11/C++17 libterminalpro.so)
         if: steps.release_meta.outputs.variant == 'debug'
         env:
           REL_TAG: ${{ steps.release_meta.outputs.tag }}
           GRADLE_CMD: ${{ steps.gradle_cmd.outputs.cmd }}
         run: |
-          "$GRADLE_CMD" :app:assembleDebug --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:assembleDebug -PenableNativeBuild="${TERMPRO_NATIVE_BUILD}" --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/debug/app-debug.apk "artifacts/Terminal-Pro-${REL_TAG}-debug.apk"
 
@@ -182,7 +217,7 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Signed Release APK
+      - name: Build Signed Release APK (with C11/C++17 libterminalpro.so)
         if: steps.release_meta.outputs.variant == 'release' && steps.release_sign.outputs.signed == 'true'
         env:
           REL_TAG: ${{ steps.release_meta.outputs.tag }}
@@ -191,7 +226,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          "$GRADLE_CMD" :app:assembleRelease --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:assembleRelease -PenableNativeBuild="${TERMPRO_NATIVE_BUILD}" --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/release/app-release.apk "artifacts/Terminal-Pro-${REL_TAG}-release.apk"
 
@@ -201,9 +236,30 @@ jobs:
           REL_TAG: ${{ steps.release_meta.outputs.tag }}
           GRADLE_CMD: ${{ steps.gradle_cmd.outputs.cmd }}
         run: |
-          "$GRADLE_CMD" :app:assembleDebug --no-daemon --stacktrace
+          "$GRADLE_CMD" :app:assembleDebug -PenableNativeBuild="${TERMPRO_NATIVE_BUILD}" --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/debug/app-debug.apk "artifacts/Terminal-Pro-${REL_TAG}-universal.apk"
+
+      - name: Verify bundled C/C++ native libraries (libterminalpro.so)
+        id: verify_native
+        shell: bash
+        run: |
+          APK_FILE=$(find artifacts -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "::error::No APK artifact found in artifacts/"
+            exit 1
+          fi
+          NATIVE_LIBS=$(unzip -l "$APK_FILE" | awk '/libterminalpro\.so$/ {print $4}' | sort || true)
+          if [ -n "$NATIVE_LIBS" ]; then
+            ABIS=$(echo "$NATIVE_LIBS" | awk -F'/' '{print $2}' | paste -sd ', ' -)
+            echo "Verified native C/C++ library ABIs: ${ABIS}"
+            echo "abis=${ABIS}" >> "$GITHUB_OUTPUT"
+          elif [ "$TERMPRO_NATIVE_BUILD" = "true" ]; then
+            echo "::warning::libterminalpro.so was not found inside ${APK_FILE}"
+            echo "abis=none" >> "$GITHUB_OUTPUT"
+          else
+            echo "abis=skipped (JVM fallback)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Package APK into RAR archive
         shell: bash
@@ -227,13 +283,14 @@ jobs:
           REL_TAG: ${{ steps.release_meta.outputs.tag }}
           REL_VARIANT: ${{ steps.release_meta.outputs.variant }}
           REL_DATE: ${{ steps.release_meta.outputs.build_date }}
+          NATIVE_ABIS: ${{ steps.verify_native.outputs.abis }}
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
           COMMIT_MSG=$(git log -1 --pretty=%s)
           {
             echo "## Terminal Pro \`${REL_TAG}\`"
             echo ""
-            echo "Automated Android build containing both the direct installable **APK** and **RAR** archive."
+            echo "Automated Android build containing both the direct installable **APK** and **RAR** archive with the **native C11 (POSIX PTY) + C++17 (Core)** engine."
             echo ""
             echo "| Property | Value |"
             echo "| --- | --- |"
@@ -241,9 +298,16 @@ jobs:
             echo "| **Package ID** | \`ttkno.terminalrop.bdcreator.talha\` |"
             echo "| **Release Tag** | \`${REL_TAG}\` |"
             echo "| **Build Variant** | \`${REL_VARIANT}\` |"
+            echo "| **Native C/C++ ABIs** | \`${NATIVE_ABIS}\` |"
             printf '| **Commit** | `%s` (%s) |\n' "$SHORT_SHA" "$COMMIT_MSG"
             echo "| **Built At** | ${REL_DATE} |"
             echo "| **Workflow Run** | [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |"
+            echo ""
+            echo "### Highlights"
+            echo "- **Native C11 / C++17 Engine (\`libterminalpro.so\`)**: POSIX PTY allocation (\`posix_openpt\`, \`TIOCSWINSZ\`), process group signals, fast ANSI stripper & legacy prefix scanner."
+            echo "- **Termux-Style Inline Prompt**: Type directly inside the scrollback buffer with persistent interactive \`stdin\`/\`stdout\`, \`\\r\` progress bars, arrow cursor editing & \`^C\`/\`^D\`/\`^L\`."
+            echo "- **Termux Shared Storage (\`termux-setup-storage\`)**: Symlinks \`~/storage/{shared,downloads,dcim,pictures,movies,music,documents,external-1}\`."
+            echo "- **Dynamic Calendar-Style Launcher Icon**: Green when idle/exited, turns **Red** on launch & while minimized, returns to **Green** when all sessions close."
             echo ""
             echo "### Attached Files & Checksums (SHA-256)"
             echo ""
