@@ -13,7 +13,8 @@ data class PtyProcessHandle(
  *
  * When the APK is compiled with Android NDK + CMake (automatically enabled in GitHub Actions
  * or locally with `-PenableNativeBuild=true`), [isLoaded] is `true` and native C/C++ calls
- * accelerate PTY spawning, resizing, signal delivery, ANSI stripping, and prefix detection.
+ * drive true Linux POSIX PTY sessions, window resizing (TIOCSWINSZ), signal delivery,
+ * fast ANSI stripping, and legacy Termux prefix scanning.
  * On JVM-only preview builds without NDK, callers fall back cleanly to the Kotlin engine.
  */
 object NativeTerminalBridge {
@@ -64,9 +65,24 @@ object NativeTerminalBridge {
         return PtyProcessHandle(masterFd = pair[0], childPid = pair[1])
     }
 
+    fun readPty(masterFd: Int, buffer: ByteArray, maxLen: Int = buffer.size): Int {
+        if (!isLoaded || masterFd < 0 || maxLen <= 0) return -1
+        return runCatching { nativeReadPty(masterFd, buffer, maxLen) }.getOrDefault(-1)
+    }
+
+    fun writePty(masterFd: Int, data: ByteArray, len: Int = data.size): Int {
+        if (!isLoaded || masterFd < 0 || len < 0) return -1
+        return runCatching { nativeWritePty(masterFd, data, len) }.getOrDefault(-1)
+    }
+
     fun resizePty(masterFd: Int, rows: Int, cols: Int): Int {
         if (!isLoaded || masterFd < 0) return -1
         return runCatching { nativeResizePty(masterFd, rows, cols) }.getOrDefault(-1)
+    }
+
+    fun setPtyEcho(masterFd: Int, enabled: Boolean): Int {
+        if (!isLoaded || masterFd < 0) return -1
+        return runCatching { nativeSetPtyEcho(masterFd, enabled) }.getOrDefault(-1)
     }
 
     fun sendSignal(childPid: Int, sig: Int): Int {
@@ -99,7 +115,10 @@ object NativeTerminalBridge {
         rows: Int,
         cols: Int,
     ): IntArray
+    private external fun nativeReadPty(masterFd: Int, buffer: ByteArray, maxLen: Int): Int
+    private external fun nativeWritePty(masterFd: Int, data: ByteArray, len: Int): Int
     private external fun nativeResizePty(masterFd: Int, rows: Int, cols: Int): Int
+    private external fun nativeSetPtyEcho(masterFd: Int, enabled: Boolean): Int
     private external fun nativeSendSignal(childPid: Int, sig: Int): Int
     private external fun nativeWaitForExit(childPid: Int, noHang: Boolean): Int
     private external fun nativeClosePty(masterFd: Int): Int

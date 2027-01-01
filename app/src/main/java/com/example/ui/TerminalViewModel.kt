@@ -5,10 +5,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.core.AnsiParser
 import com.example.core.BuiltinResult
 import com.example.core.DeviceSpecs
@@ -168,7 +174,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         refreshStorageStatus()
         viewModelScope.launch {
             val savedInfo = prefsRepo.bootstrapInfoFlow.first()
-            val liveInfo = bootstrapManager.inspectCurrentInstall(savedInfo)
+            val liveInfo = withContext(Dispatchers.IO) {
+                bootstrapManager.inspectCurrentInstall(savedInfo)
+            }
             _installInfo.value = liveInfo
             if (_sessions.value.isEmpty()) {
                 createSession()
@@ -188,7 +196,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                         },
                     )
                     if (patched) {
-                        val refreshed = bootstrapManager.inspectCurrentInstall(liveInfo)
+                        val refreshed = withContext(Dispatchers.IO) {
+                            bootstrapManager.inspectCurrentInstall(liveInfo)
+                        }
                         if (refreshed != null) {
                             _installInfo.value = refreshed
                             _bootstrapPhase.value = BootstrapPhase.Installed(refreshed)
@@ -241,27 +251,31 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             _snackbarMessage.value = "Storage permission required"
             return
         }
-        val result = StorageSetupManager.setupStorageSymlinks(app, bootstrapManager.homeDir)
-        refreshStorageStatus()
-        val activeId = _activeSessionId.value
-        if (result.ok) {
-            val outLines = buildList {
-                add(TerminalLine(engine.nextId(), "\u001B[1;32m[OK] Termux storage configured at ~/storage\u001B[0m", LineKind.SYSTEM))
-                result.createdLinks.forEach { link ->
-                    add(TerminalLine(engine.nextId(), "  \u001B[36m~/storage/${link.name.padEnd(11)}\u001B[0m -> \u001B[90m${link.targetPath}\u001B[0m", LineKind.NORMAL))
-                }
-                if (result.skippedLinks.isNotEmpty()) {
-                    add(TerminalLine(engine.nextId(), "\u001B[33m[SKIP] ${result.skippedLinks.joinToString(", ")}\u001B[0m", LineKind.SYSTEM))
-                }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                StorageSetupManager.setupStorageSymlinks(app, bootstrapManager.homeDir)
             }
-            if (activeId.isNotEmpty()) appendLines(activeId, outLines)
-            _snackbarMessage.value = "Linked ${result.createdLinks.size} folders in ~/storage"
-            if (_currentScreen.value == AppScreen.FILES) {
-                loadDirectory(File(bootstrapManager.homeDir, "storage").absolutePath)
+            refreshStorageStatus()
+            val activeId = _activeSessionId.value
+            if (result.ok) {
+                val outLines = buildList {
+                    add(TerminalLine(engine.nextId(), "\u001B[1;32m[OK] Termux storage configured at ~/storage\u001B[0m", LineKind.SYSTEM))
+                    result.createdLinks.forEach { link ->
+                        add(TerminalLine(engine.nextId(), "  \u001B[36m~/storage/${link.name.padEnd(11)}\u001B[0m -> \u001B[90m${link.targetPath}\u001B[0m", LineKind.NORMAL))
+                    }
+                    if (result.skippedLinks.isNotEmpty()) {
+                        add(TerminalLine(engine.nextId(), "\u001B[33m[SKIP] ${result.skippedLinks.joinToString(", ")}\u001B[0m", LineKind.SYSTEM))
+                    }
+                }
+                if (activeId.isNotEmpty()) appendLines(activeId, outLines)
+                _snackbarMessage.value = "Linked ${result.createdLinks.size} folders in ~/storage"
+                if (_currentScreen.value == AppScreen.FILES) {
+                    loadDirectory(File(bootstrapManager.homeDir, "storage").absolutePath)
+                }
+            } else {
+                appendSystemLogToActive("\u001B[31m[ERR] ${result.error ?: "Failed to create ~/storage symlinks"}\u001B[0m")
+                _snackbarMessage.value = result.error ?: "Storage setup failed"
             }
-        } else {
-            appendSystemLogToActive("\u001B[31m[ERR] ${result.error ?: "Failed to create ~/storage symlinks"}\u001B[0m")
-            _snackbarMessage.value = result.error ?: "Storage setup failed"
         }
     }
 
@@ -373,6 +387,14 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             val ch = newValue.text[idx].lowercaseChar()
             _ctrlActive.value = false
             when (ch) {
+                'a' -> {
+                    moveCursorHome()
+                    return
+                }
+                'e' -> {
+                    moveCursorEnd()
+                    return
+                }
                 'c' -> {
                     interruptActiveSession()
                     return
@@ -385,8 +407,47 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                     handleCtrlD()
                     return
                 }
+                'z' -> {
+                    currentSession()?.let { if (it.isRunning) engine.sendCtrlZ(it.id) }
+                    return
+                }
                 'u' -> {
-                    setInput("")
+                    val cur = _inputField.value
+                    val pos = cur.selection.start.coerceIn(0, cur.text.length)
+                    setInput(cur.text.substring(pos), 0)
+                    return
+                }
+                'k' -> {
+                    val cur = _inputField.value
+                    val pos = cur.selection.start.coerceIn(0, cur.text.length)
+                    setInput(cur.text.substring(0, pos), pos)
+                    return
+                }
+                'w' -> {
+                    deletePreviousWord()
+                    return
+                }
+                'p' -> {
+                    historyPrevious()
+                    return
+                }
+                'n' -> {
+                    historyNext()
+                    return
+                }
+            }
+        }
+        if (_altActive.value && newValue.text.length == prevText.length + 1) {
+            val idx = (newValue.selection.start - 1).coerceIn(0, newValue.text.lastIndex)
+            val ch = newValue.text[idx].lowercaseChar()
+            _altActive.value = false
+            when (ch) {
+                'b' -> {
+                    moveCursorWordLeft()
+                    return
+                }
+                'f' -> {
+                    moveCursorWordRight()
                     return
                 }
             }
@@ -397,6 +458,54 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         if (newValue.text.isBlank()) {
             _completions.value = emptyList()
         }
+    }
+
+    private fun deletePreviousWord() {
+        val cur = _inputField.value
+        val pos = cur.selection.start.coerceIn(0, cur.text.length)
+        if (pos == 0) return
+        var start = pos
+        while (start > 0 && cur.text[start - 1].isWhitespace()) start--
+        while (start > 0 && !cur.text[start - 1].isWhitespace()) start--
+        val updated = cur.text.removeRange(start, pos)
+        setInput(updated, start)
+    }
+
+    private fun moveCursorWordLeft() {
+        val cur = _inputField.value
+        var pos = cur.selection.start.coerceIn(0, cur.text.length)
+        while (pos > 0 && cur.text[pos - 1].isWhitespace()) pos--
+        while (pos > 0 && !cur.text[pos - 1].isWhitespace()) pos--
+        setInput(cur.text, pos)
+    }
+
+    private fun moveCursorWordRight() {
+        val cur = _inputField.value
+        var pos = cur.selection.start.coerceIn(0, cur.text.length)
+        while (pos < cur.text.length && !cur.text[pos].isWhitespace()) pos++
+        while (pos < cur.text.length && cur.text[pos].isWhitespace()) pos++
+        setInput(cur.text, pos)
+    }
+
+    fun handleEscapeKey() {
+        if (_ctrlActive.value) {
+            _ctrlActive.value = false
+            return
+        }
+        if (_altActive.value) {
+            _altActive.value = false
+            return
+        }
+        val active = currentSession()
+        if (active?.isRunning == true) {
+            engine.sendRawInput(active.id, "\u001B")
+        } else if (_inputField.value.text.isNotEmpty()) {
+            setInput("")
+        }
+    }
+
+    fun onTerminalSizeChanged(rows: Int, cols: Int) {
+        engine.updateTerminalSize(rows, cols)
     }
 
     fun insertTextAtEnd(text: String) {
@@ -445,27 +554,21 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun triggerTabCompletion() {
         val active = currentSession() ?: return
-        val matches = engine.completeInput(_inputText.value, active.workingDir)
+        val current = _inputText.value
+        val matches = engine.completeInput(current, active.workingDir)
         when {
             matches.isEmpty() -> _completions.value = emptyList()
             matches.size == 1 -> {
-                val parts = _inputText.value.split(" ").toMutableList()
-                parts[parts.lastIndex] = matches.first()
-                setInput(parts.joinToString(" "))
-                _completions.value = emptyList()
+                applyCompletion(matches.first())
             }
             else -> _completions.value = matches
         }
     }
 
     fun applyCompletion(token: String) {
-        val parts = _inputText.value.split(" ").toMutableList()
-        val updated = if (parts.isEmpty()) {
-            token
-        } else {
-            parts[parts.lastIndex] = token
-            parts.joinToString(" ")
-        }
+        val current = _inputText.value
+        val lastSpace = current.lastIndexOf(' ')
+        val updated = if (lastSpace == -1) token else current.substring(0, lastSpace + 1) + token
         setInput(updated)
         _completions.value = emptyList()
     }
@@ -525,29 +628,31 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         )
         if (trimmed.isEmpty()) return
 
+        val updatedHistory = if (active.commandHistory.lastOrNull() == trimmed) {
+            active.commandHistory
+        } else {
+            (active.commandHistory + trimmed).takeLast(100)
+        }
         _sessions.update { list ->
             list.map { s ->
-                if (s.id == active.id) {
-                    val updatedHistory = if (s.commandHistory.lastOrNull() == trimmed) {
-                        s.commandHistory
-                    } else {
-                        (s.commandHistory + trimmed).takeLast(100)
-                    }
-                    s.copy(commandHistory = updatedHistory)
-                } else {
-                    s
-                }
+                if (s.id == active.id) s.copy(commandHistory = updatedHistory) else s
             }
         }
 
         val builtin = engine.handleBuiltin(
             rawCommand = trimmed,
-            history = active.commandHistory + trimmed,
+            history = updatedHistory,
             diagnostics = _diagnostics.value,
             installInfo = _installInfo.value,
         )
 
         if (builtin is BuiltinResult.Output) {
+            if (builtin.resetShell) {
+                engine.restartShellOnIdle(active.id)
+                clearSession(active.id)
+                if (builtin.lines.isNotEmpty()) appendLines(active.id, builtin.lines)
+                return
+            }
             if (builtin.clearScreen) {
                 clearSession(active.id)
                 return
@@ -563,6 +668,26 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             }
             if (builtin.setupStorage) {
                 requestStorageSetup()
+            }
+            if (builtin.openUrl != null) {
+                openExternalUrl(builtin.openUrl)
+            }
+            if (builtin.clipboardGet) {
+                val clipText = readClipboardText()
+                if (clipText != null) {
+                    appendLine(active.id, TerminalLine(engine.nextId(), clipText, LineKind.NORMAL))
+                } else {
+                    appendLine(active.id, TerminalLine(engine.nextId(), "\u001B[90m(clipboard is empty)\u001B[0m", LineKind.SYSTEM))
+                }
+            }
+            if (builtin.clipboardSet != null) {
+                copyTextToClipboard("Terminal Pro", builtin.clipboardSet, "Copied to clipboard")
+            }
+            if (builtin.toastMessage != null) {
+                _snackbarMessage.value = builtin.toastMessage
+            }
+            if (builtin.vibrateMs != null) {
+                triggerVibration(builtin.vibrateMs)
             }
             if (builtin.closeSession) {
                 closeSession(active.id)
@@ -616,13 +741,48 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     fun interruptActiveSession() {
         val active = currentSession() ?: return
         if (active.isRunning) {
-            engine.terminateSessionProcess(active.id)
+            engine.interruptSession(active.id)
         } else {
             appendLine(
                 active.id,
                 TerminalLine(engine.nextId(), "${formatShortPrompt(active.workingDir)} ${_inputField.value.text}^C", LineKind.SYSTEM),
             )
             setInput("")
+        }
+    }
+
+    private fun openExternalUrl(url: String) {
+        val app = getApplication<Application>()
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(intent) }
+            .onFailure { _snackbarMessage.value = "No browser app found to open URL" }
+    }
+
+    private fun readClipboardText(): String? {
+        val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        return clip.getItemAt(0).coerceToText(getApplication())?.toString()
+    }
+
+    private fun triggerVibration(durationMs: Long) {
+        val app = getApplication<Application>()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(durationMs)
+                }
+            }
         }
     }
 

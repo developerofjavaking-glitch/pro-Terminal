@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -131,6 +132,8 @@ fun TerminalScreen(
     onCursorRight: () -> Unit,
     onCursorHome: () -> Unit,
     onCursorEnd: () -> Unit,
+    onEscape: () -> Unit,
+    onTerminalSizeChanged: (rows: Int, cols: Int) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -149,9 +152,19 @@ fun TerminalScreen(
         else lines.count { AnsiParser.stripAnsi(it.text).contains(cleanQuery, ignoreCase = true) }
     }
 
-    // Auto-scroll to inline prompt whenever output grows or user types
-    LaunchedEffect(lines.size, lines.lastOrNull()?.text, inputField.text, session?.id) {
+    // Smart auto-scroll: follow output only if already near the bottom, on new session, or when typing
+    LaunchedEffect(lines.size, lines.lastOrNull()?.text, session?.id) {
         if (!searchVisible) {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: total
+            val nearBottom = total <= 6 || lastVisible >= total - 4
+            if (nearBottom) {
+                listState.scrollToItem(lines.size)
+            }
+        }
+    }
+    LaunchedEffect(inputField.text) {
+        if (!searchVisible && inputField.text.isNotEmpty()) {
             listState.scrollToItem(lines.size)
         }
     }
@@ -315,7 +328,7 @@ fun TerminalScreen(
         }
 
         // Full-screen Termux interactive viewport (tap anywhere to focus inline prompt & open keyboard)
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -337,6 +350,13 @@ fun TerminalScreen(
                     keyboard?.show()
                 },
         ) {
+            val charWidthDp = (preferences.fontSizeSp * 0.60f).coerceAtLeast(5.5f)
+            val lineHeightDp = (preferences.fontSizeSp * 1.42f).coerceAtLeast(12f)
+            val computedCols = ((maxWidth.value - 20f) / charWidthDp).toInt().coerceIn(24, 300)
+            val computedRows = ((maxHeight.value - 16f) / lineHeightDp).toInt().coerceIn(10, 200)
+            LaunchedEffect(computedRows, computedCols) {
+                onTerminalSizeChanged(computedRows, computedCols)
+            }
             // Zero-chrome hidden input engine driving the live Termux inline prompt & stdin stream
             BasicTextField(
                 value = inputField,
@@ -391,9 +411,13 @@ fun TerminalScreen(
                         }
                         val isMatch = cleanQuery.isNotEmpty() &&
                             AnsiParser.stripAnsi(line.text).contains(cleanQuery, ignoreCase = true)
+                        val rowModifier = if (preferences.lineWrap) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier
+                        }
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = rowModifier
                                 .background(
                                     if (isMatch) colors.accent.copy(alpha = 0.16f) else Color.Transparent,
                                     RoundedCornerShape(4.dp),
@@ -506,11 +530,7 @@ fun TerminalScreen(
                 onToggleCtrl = onToggleCtrl,
                 onToggleAlt = onToggleAlt,
                 onTab = onTab,
-                onEscape = {
-                    if (ctrlActive) onToggleCtrl()
-                    if (altActive) onToggleAlt()
-                    onInputFieldChange(TextFieldValue(""))
-                },
+                onEscape = onEscape,
                 onInsert = { text ->
                     onInsert(text)
                     focusRequester.requestFocus()
@@ -550,9 +570,13 @@ private fun InlineTermuxPromptLine(
     val colors = LocalTerminalColors.current
     val text = inputField.text
     val caret = inputField.selection.start.coerceIn(0, text.length)
+    val charLen = if (caret < text.length) {
+        Character.charCount(text.codePointAt(caret))
+    } else 0
+    val safeEnd = (caret + charLen).coerceAtMost(text.length)
     val beforeCaret = text.substring(0, caret)
-    val charAtCaret = if (caret < text.length) text[caret].toString() else " "
-    val afterCaret = if (caret < text.length) text.substring(caret + 1) else ""
+    val charAtCaret = if (caret < text.length) text.substring(caret, safeEnd) else " "
+    val afterCaret = if (safeEnd < text.length) text.substring(safeEnd) else ""
 
     val annotated = buildAnnotatedString {
         if (!isRunning) {

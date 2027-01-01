@@ -11,7 +11,7 @@ extern "C" {
 /**
  * Allocates a Linux pseudo-terminal (PTY) master/slave pair, forks a child process
  * attached to the slave PTY in a new session, applies the requested window size,
- * and execs `cmd` with `argv` and `envp` inside `cwd`.
+ * resets inherited signals, and execs `cmd` with `argv` and `envp` inside `cwd`.
  *
  * Returns master fd (>= 0) on success and writes child PID into `*out_pid`.
  * Returns negative errno-style code on failure.
@@ -29,7 +29,10 @@ int tp_pty_spawn(
 /** Updates terminal window dimensions (TIOCSWINSZ) on an open master PTY fd. */
 int tp_pty_resize(int master_fd, int rows, int cols);
 
-/** Sends a POSIX signal (e.g. SIGINT, SIGHUP, SIGTERM, SIGKILL) to the child process group. */
+/** Toggles ECHO mode on an open PTY master fd (useful for password prompts). */
+int tp_pty_set_echo(int master_fd, int enabled);
+
+/** Sends a POSIX signal (e.g. SIGINT, SIGHUP, SIGTERM, SIGKILL, SIGTSTP) to the child process group. */
 int tp_pty_signal(pid_t child_pid, int sig);
 
 /** Reads up to `max_len` bytes from master PTY fd, retrying on EINTR. */

@@ -20,12 +20,18 @@ static void configure_pty_termios(int fd) {
 #ifdef IUTF8
         tio.c_iflag |= IUTF8;
 #endif
-        tio.c_iflag &= ~(IXON | IXOFF);
-        tio.c_lflag |= (ICANON | ECHO | ECHOE | ECHOK | ISIG);
+        tio.c_iflag &= ~(IXON | IXOFF | INLCR | IGNCR);
+        tio.c_iflag |= ICRNL;
+        tio.c_lflag |= (ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ISIG | IEXTEN);
         tio.c_oflag |= (OPOST | ONLCR);
         tio.c_cc[VINTR] = 0x03;  // ^C
         tio.c_cc[VEOF] = 0x04;   // ^D
+        tio.c_cc[VKILL] = 0x15;  // ^U
+        tio.c_cc[VWERASE] = 0x17; // ^W
+        tio.c_cc[VSUSP] = 0x1a;  // ^Z
         tio.c_cc[VERASE] = 0x7f; // DEL
+        tio.c_cc[VMIN] = 1;
+        tio.c_cc[VTIME] = 0;
         tcsetattr(fd, TCSANOW, &tio);
     }
 }
@@ -45,7 +51,6 @@ int tp_pty_spawn(
 
     int master_fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master_fd < 0) {
-        // Fallback without O_CLOEXEC for older bionic versions
         master_fd = posix_openpt(O_RDWR | O_NOCTTY);
         if (master_fd < 0) {
             return -errno;
@@ -66,7 +71,6 @@ int tp_pty_spawn(
         return -err;
     }
 
-    // Apply initial window dimensions before fork so child inherits accurate size
     struct winsize ws;
     memset(&ws, 0, sizeof(ws));
     ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
@@ -81,7 +85,7 @@ int tp_pty_spawn(
     }
 
     if (pid == 0) {
-        // Child process: start new session and attach slave PTY as controlling terminal
+        // Restore default signal mask and handlers so interactive shells behave like Termux
         sigset_t empty_mask;
         sigemptyset(&empty_mask);
         sigprocmask(SIG_SETMASK, &empty_mask, NULL);
@@ -91,6 +95,10 @@ int tp_pty_spawn(
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
         signal(SIGPIPE, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
 
         close(master_fd);
 
@@ -98,7 +106,7 @@ int tp_pty_spawn(
             _exit(126);
         }
 
-        int slave_fd = open(slave_name, O_RDWR);
+        int slave_fd = open(slave_name, O_RDWR | O_NOCTTY);
         if (slave_fd < 0) {
             _exit(126);
         }
@@ -107,6 +115,9 @@ int tp_pty_spawn(
         ioctl(slave_fd, TIOCSCTTY, 0);
 #endif
         configure_pty_termios(slave_fd);
+
+        // Apply window dimensions directly on slave too for strict kernels
+        ioctl(slave_fd, TIOCSWINSZ, &ws);
 
         dup2(slave_fd, STDIN_FILENO);
         dup2(slave_fd, STDOUT_FILENO);
@@ -118,7 +129,7 @@ int tp_pty_spawn(
 
         if (cwd != NULL && cwd[0] != '\0') {
             if (chdir(cwd) != 0) {
-                // Ignore chdir failure; inherit parent dir
+                // Fall back to parent working directory if unavailable
             }
         }
 
@@ -148,11 +159,29 @@ int tp_pty_resize(int master_fd, int rows, int cols) {
     return 0;
 }
 
+int tp_pty_set_echo(int master_fd, int enabled) {
+    if (master_fd < 0) {
+        return -EINVAL;
+    }
+    struct termios tio;
+    if (tcgetattr(master_fd, &tio) != 0) {
+        return -errno;
+    }
+    if (enabled) {
+        tio.c_lflag |= (ECHO | ECHOE | ECHOK);
+    } else {
+        tio.c_lflag &= ~(ECHO | ECHOE | ECHOK);
+    }
+    if (tcsetattr(master_fd, TCSANOW, &tio) != 0) {
+        return -errno;
+    }
+    return 0;
+}
+
 int tp_pty_signal(pid_t child_pid, int sig) {
     if (child_pid <= 0) {
         return -EINVAL;
     }
-    // Signal the entire process group started by setsid()
     if (kill(-child_pid, sig) != 0) {
         if (kill(child_pid, sig) != 0) {
             return -errno;
@@ -169,6 +198,10 @@ ssize_t tp_pty_read(int master_fd, uint8_t* buffer, size_t max_len) {
     do {
         n = read(master_fd, buffer, max_len);
     } while (n < 0 && errno == EINTR);
+    // EIO on Linux PTY master simply means the slave closed (EOF)
+    if (n < 0 && errno == EIO) {
+        return 0;
+    }
     return n < 0 ? -errno : n;
 }
 
@@ -200,7 +233,7 @@ int tp_pty_wait(pid_t child_pid, int no_hang) {
     } while (res < 0 && errno == EINTR);
 
     if (res == 0) {
-        return -2; // Still running
+        return -2;
     }
     if (res < 0) {
         return -errno;

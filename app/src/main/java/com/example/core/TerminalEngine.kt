@@ -17,6 +17,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface BuiltinResult {
@@ -24,10 +25,16 @@ sealed interface BuiltinResult {
     data class Output(
         val lines: List<TerminalLine>,
         val clearScreen: Boolean = false,
+        val resetShell: Boolean = false,
         val closeSession: Boolean = false,
         val openBootstrapScreen: Boolean = false,
         val setupStorage: Boolean = false,
         val switchThemeId: String? = null,
+        val openUrl: String? = null,
+        val clipboardGet: Boolean = false,
+        val clipboardSet: String? = null,
+        val toastMessage: String? = null,
+        val vibrateMs: Long? = null,
     ) : BuiltinResult
 }
 
@@ -38,10 +45,150 @@ data class ShellCommandCallbacks(
     val onCommandFinished: (exitCode: Int) -> Unit,
 )
 
-private class InteractiveShellSession(
-    val sessionId: String,
+private sealed interface ShellTransport {
+    fun isAlive(): Boolean
+    fun writeText(text: String)
+    fun readInto(buf: CharArray): Int
+    fun resize(rows: Int, cols: Int) {}
+    fun interrupt(isRunning: Boolean)
+    fun destroy()
+}
+
+private class ProcessTransport(
     val process: Process,
     val stdin: BufferedWriter,
+    val reader: InputStreamReader,
+) : ShellTransport {
+    override fun isAlive(): Boolean = try {
+        process.exitValue()
+        false
+    } catch (_: IllegalThreadStateException) {
+        true
+    }
+
+    override fun writeText(text: String) {
+        stdin.write(text)
+        stdin.flush()
+    }
+
+    override fun readInto(buf: CharArray): Int = reader.read(buf)
+
+    override fun interrupt(isRunning: Boolean) {
+        runCatching {
+            stdin.write("\u0003")
+            stdin.flush()
+        }
+        runCatching { process.destroy() }
+    }
+
+    override fun destroy() {
+        runCatching { stdin.close() }
+        runCatching { process.destroy() }
+    }
+}
+
+private class NativePtyTransport(
+    val masterFd: Int,
+    val childPid: Int,
+) : ShellTransport {
+    private val byteBuf = ByteArray(4096)
+    private val utf8Decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
+    private var pendingBytes = ByteArray(0)
+    @Volatile private var closed = false
+    private val pendingChars = StringBuilder()
+
+    override fun isAlive(): Boolean {
+        if (closed) return false
+        return NativeTerminalBridge.waitForExit(childPid, noHang = true) == -2
+    }
+
+    override fun writeText(text: String) {
+        if (closed) throw IllegalStateException("PTY closed")
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val written = NativeTerminalBridge.writePty(masterFd, bytes, bytes.size)
+        if (written < 0) throw IllegalStateException("PTY write error $written")
+    }
+
+    override fun readInto(buf: CharArray): Int {
+        if (pendingChars.isNotEmpty()) {
+            val take = minOf(buf.size, pendingChars.length)
+            pendingChars.getChars(0, take, buf, 0)
+            pendingChars.delete(0, take)
+            return take
+        }
+        if (closed) return -1
+        while (true) {
+            val n = NativeTerminalBridge.readPty(masterFd, byteBuf, byteBuf.size)
+            if (n <= 0) {
+                if (pendingBytes.isNotEmpty()) {
+                    val tail = String(pendingBytes, Charsets.UTF_8)
+                    pendingBytes = ByteArray(0)
+                    val take = minOf(buf.size, tail.length)
+                    tail.toCharArray(buf, 0, 0, take)
+                    if (tail.length > take) pendingChars.append(tail, take, tail.length)
+                    return take
+                }
+                return -1
+            }
+            val combined = if (pendingBytes.isEmpty()) {
+                java.nio.ByteBuffer.wrap(byteBuf, 0, n)
+            } else {
+                val merged = ByteArray(pendingBytes.size + n)
+                System.arraycopy(pendingBytes, 0, merged, 0, pendingBytes.size)
+                System.arraycopy(byteBuf, 0, merged, pendingBytes.size, n)
+                pendingBytes = ByteArray(0)
+                java.nio.ByteBuffer.wrap(merged)
+            }
+            val out = java.nio.CharBuffer.allocate(combined.remaining() + 4)
+            utf8Decoder.decode(combined, out, false)
+            if (combined.hasRemaining()) {
+                pendingBytes = ByteArray(combined.remaining())
+                combined.get(pendingBytes)
+            }
+            out.flip()
+            if (out.hasRemaining()) {
+                val decoded = out.toString()
+                val take = minOf(buf.size, decoded.length)
+                decoded.toCharArray(buf, 0, 0, take)
+                if (decoded.length > take) pendingChars.append(decoded, take, decoded.length)
+                return take
+            }
+        }
+    }
+
+    override fun resize(rows: Int, cols: Int) {
+        if (!closed) {
+            NativeTerminalBridge.resizePty(masterFd, rows, cols)
+        }
+    }
+
+    override fun interrupt(isRunning: Boolean) {
+        if (!closed) {
+            // Send real ^C into the PTY line discipline (SIGINT to foreground group)
+            val ctrlC = byteArrayOf(0x03)
+            NativeTerminalBridge.writePty(masterFd, ctrlC, 1)
+            if (!isRunning) {
+                NativeTerminalBridge.sendSignal(childPid, 2) // SIGINT
+            }
+        }
+    }
+
+    override fun destroy() {
+        if (closed) return
+        closed = true
+        NativeTerminalBridge.sendSignal(childPid, 1) // SIGHUP
+        NativeTerminalBridge.sendSignal(childPid, 15) // SIGTERM
+        NativeTerminalBridge.closePty(masterFd)
+        NativeTerminalBridge.waitForExit(childPid, noHang = true)
+    }
+}
+
+private class InteractiveShellSession(
+    val sessionId: String,
+    val transport: ShellTransport,
+    val isNativePty: Boolean,
     val shellBinary: String,
     @Volatile var workingDir: String,
     @Volatile var activeToken: String? = null,
@@ -56,19 +203,42 @@ class TerminalEngine(
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeShells = ConcurrentHashMap<String, InteractiveShellSession>()
-    private val sentinelRegex = Regex("""__TP_DONE_([a-f0-9]{8})__:(\-?\d+):(.*)""")
+    private val sentinelRegex = Regex("""\u001E__TP_DONE_([a-f0-9]{8})__:(\-?\d+):(.*)""")
+    private val fallbackSentinelRegex = Regex("""__TP_DONE_([a-f0-9]{8})__:(\-?\d+):(.*)""")
+    private val termRows = AtomicInteger(28)
+    private val termCols = AtomicInteger(64)
 
     val builtinCommands = listOf(
-        "help", "clear", "cls", "neofetch", "sysinfo", "termux-info",
-        "termux-setup-bootstrap", "termux-setup-storage", "pkg", "apt", "cd", "pwd", "export",
-        "history", "theme", "exit", "whoami", "echo", "ls", "cat", "python", "python3",
-        "mkdir", "touch", "rm", "cp", "mv", "grep", "find", "uname", "read",
-        "df", "env", "ps", "ping", "getprop", "date", "uptime", "id", "alias",
+        "help", "clear", "cls", "reset", "neofetch", "sysinfo", "termux-info",
+        "termux-setup-bootstrap", "termux-setup-storage", "termux-open-url",
+        "termux-clipboard-get", "termux-clipboard-set", "termux-toast",
+        "termux-vibrate", "termux-battery-status", "pkg", "apt", "cd", "pwd",
+        "export", "history", "theme", "exit", "whoami", "echo", "ls", "ll",
+        "la", "cat", "python", "python3", "mkdir", "touch", "rm", "cp", "mv",
+        "grep", "find", "uname", "read", "df", "env", "ps", "ping", "getprop",
+        "date", "uptime", "id", "alias",
     )
 
     fun nextId(): Long = lineIdGenerator.incrementAndGet()
 
+    fun updateTerminalSize(rows: Int, cols: Int) {
+        val safeRows = rows.coerceIn(10, 200)
+        val safeCols = cols.coerceIn(24, 300)
+        val changed = termRows.getAndSet(safeRows) != safeRows || termCols.getAndSet(safeCols) != safeCols
+        if (changed) {
+            activeShells.values.forEach { it.transport.resize(safeRows, safeCols) }
+        }
+    }
+
+    fun isSessionUsingNativePty(sessionId: String): Boolean =
+        activeShells[sessionId]?.isNativePty == true
+
     fun welcomeBanner(diagnostics: DeviceDiagnostics, installInfo: BootstrapInstallInfo?): List<TerminalLine> {
+        val backendTag = if (NativeTerminalBridge.isLoaded) {
+            "\u001B[1;32mC11 POSIX PTY\u001B[0m"
+        } else {
+            "\u001B[36mInteractive Shell\u001B[0m"
+        }
         val statusTag = if (installInfo != null) {
             if (installInfo.nativeExecSupported) "\u001B[32mTermux Native (${installInfo.arch})\u001B[0m"
             else "\u001B[33mPREFIX Ready (${installInfo.arch}) · /bin/sh\u001B[0m"
@@ -79,7 +249,7 @@ class TerminalEngine(
         return listOf(
             TerminalLine(nextId(), "\u001B[1;32mWelcome to Terminal Pro!\u001B[0m", LineKind.BANNER),
             TerminalLine(nextId(), "", LineKind.NORMAL),
-            TerminalLine(nextId(), "Shell   : $statusTag", LineKind.SYSTEM),
+            TerminalLine(nextId(), "Shell   : $statusTag · $backendTag", LineKind.SYSTEM),
             TerminalLine(nextId(), "Arch    : \u001B[36m${diagnostics.detectedArch.zipArch}\u001B[0m · Android ${diagnostics.androidVersion} (API ${diagnostics.apiLevel})", LineKind.SYSTEM),
             TerminalLine(nextId(), "Pkg     : \u001B[90m${diagnostics.packageName}\u001B[0m", LineKind.SYSTEM),
             TerminalLine(nextId(), "", LineKind.NORMAL),
@@ -99,12 +269,19 @@ class TerminalEngine(
     ): BuiltinResult {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return BuiltinResult.Output(emptyList())
-        val tokens = trimmed.split(Regex("\\s+"))
-        val cmd = tokens[0]
-        val args = tokens.drop(1)
+        val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
+        val cmd = if (firstSpace == -1) trimmed else trimmed.substring(0, firstSpace)
+        val rawArg = if (firstSpace == -1) "" else trimmed.substring(firstSpace + 1).trim()
+        val args = if (rawArg.isEmpty()) emptyList() else rawArg.split(Regex("\\s+"))
 
         return when (cmd) {
             "clear", "cls" -> BuiltinResult.Output(emptyList(), clearScreen = true)
+
+            "reset" -> BuiltinResult.Output(
+                listOf(TerminalLine(nextId(), "\u001B[32m[shell session reset]\u001B[0m", LineKind.SYSTEM)),
+                clearScreen = true,
+                resetShell = true,
+            )
 
             "exit", "logout" -> BuiltinResult.Output(
                 listOf(TerminalLine(nextId(), "\u001B[33m[session closed]\u001B[0m", LineKind.SYSTEM)),
@@ -116,16 +293,21 @@ class TerminalEngine(
                     "\u001B[1;32mTerminal Pro · Interactive Shell Reference\u001B[0m",
                     "  \u001B[36mhelp\u001B[0m                     Show this command reference",
                     "  \u001B[36mneofetch\u001B[0m / \u001B[36msysinfo\u001B[0m       Device, kernel, RAM, storage & Termux status",
-                    "  \u001B[36mtermux-info\u001B[0m              Show PREFIX, HOME, ABI & execution mode",
+                    "  \u001B[36mtermux-info\u001B[0m              Show PREFIX, HOME, ABI, PTY & execution mode",
                     "  \u001B[36mtermux-setup-bootstrap\u001B[0m   Open official Termux bootstrapper installer",
                     "  \u001B[36mtermux-setup-storage\u001B[0m     Grant storage access & create ~/storage links",
+                    "  \u001B[36mtermux-battery-status\u001B[0m    Print battery telemetry in JSON format",
+                    "  \u001B[36mtermux-open-url <url>\u001B[0m    Open a web URL in Android browser",
+                    "  \u001B[36mtermux-clipboard-get/set\u001B[0m Read or write Android clipboard",
+                    "  \u001B[36mtermux-toast <msg>\u001B[0m       Display a native Android toast notification",
+                    "  \u001B[36mtermux-vibrate [ms]\u001B[0m      Trigger subtle haptic vibration",
                     "  \u001B[36mpkg\u001B[0m / \u001B[36mapt\u001B[0m                Run Termux pkg/apt or inspect bootstrap status",
                     "  \u001B[36mhistory\u001B[0m                  List commands entered in this session",
                     "  \u001B[36mtheme [name]\u001B[0m             List or switch theme (${AllTerminalSchemes.joinToString { it.id }})",
-                    "  \u001B[36mclear\u001B[0m / \u001B[36mcls\u001B[0m              Clear terminal buffer (or ^L)",
-                    "  \u001B[36mexit\u001B[0m                     Close current session (last closes app & restores green logo)",
+                    "  \u001B[36mclear\u001B[0m / \u001B[36mcls\u001B[0m / \u001B[36mreset\u001B[0m      Clear buffer (^L) or restart shell cleanly",
+                    "  \u001B[36mexit\u001B[0m                     Close current session (last restores green logo)",
                     "",
-                    "\u001B[90mPersistent shell active: cd, export, aliases, loops, read prompts & stdin all persist!\u001B[0m",
+                    "\u001B[90mShortcuts: ^A Home · ^E End · ^W Del word · ^K Kill line · ^U Clear · ^P/^N History · ^C/^D/^L\u001B[0m",
                 ).map { TerminalLine(nextId(), it) },
             )
 
@@ -171,6 +353,63 @@ class TerminalEngine(
                 setupStorage = true,
             )
 
+            "termux-open-url" -> {
+                if (rawArg.isEmpty()) {
+                    BuiltinResult.Output(
+                        listOf(TerminalLine(nextId(), "\u001B[33mUsage: termux-open-url <https://example.com>\u001B[0m", LineKind.ERROR)),
+                    )
+                } else {
+                    val normalizedUrl = if (rawArg.startsWith("http://") || rawArg.startsWith("https://")) {
+                        rawArg
+                    } else {
+                        "https://$rawArg"
+                    }
+                    BuiltinResult.Output(
+                        listOf(TerminalLine(nextId(), "\u001B[32mOpening $normalizedUrl\u001B[0m", LineKind.SYSTEM)),
+                        openUrl = normalizedUrl,
+                    )
+                }
+            }
+
+            "termux-clipboard-get" -> BuiltinResult.Output(emptyList(), clipboardGet = true)
+
+            "termux-clipboard-set" -> {
+                val value = stripSurroundingQuotes(rawArg)
+                if (value.isEmpty()) {
+                    BuiltinResult.Output(
+                        listOf(TerminalLine(nextId(), "\u001B[33mUsage: termux-clipboard-set <text>\u001B[0m", LineKind.ERROR)),
+                    )
+                } else {
+                    BuiltinResult.Output(
+                        listOf(TerminalLine(nextId(), "\u001B[32mCopied to Android clipboard.\u001B[0m", LineKind.SYSTEM)),
+                        clipboardSet = value,
+                    )
+                }
+            }
+
+            "termux-toast" -> {
+                val msg = stripSurroundingQuotes(rawArg).ifEmpty { "Terminal Pro" }
+                BuiltinResult.Output(emptyList(), toastMessage = msg)
+            }
+
+            "termux-vibrate" -> {
+                val ms = args.firstOrNull()?.toLongOrNull()?.coerceIn(10L, 1000L) ?: 80L
+                BuiltinResult.Output(emptyList(), vibrateMs = ms)
+            }
+
+            "termux-battery-status" -> {
+                val pct = diagnostics.batteryPercent ?: -1
+                val json = listOf(
+                    "{",
+                    "  \"percentage\": $pct,",
+                    "  \"health\": \"GOOD\",",
+                    "  \"device\": \"${diagnostics.manufacturer} ${diagnostics.model}\",",
+                    "  \"api_level\": ${diagnostics.apiLevel}",
+                    "}",
+                )
+                BuiltinResult.Output(json.map { TerminalLine(nextId(), it) })
+            }
+
             "neofetch", "sysinfo" -> BuiltinResult.Output(buildNeofetch(diagnostics, installInfo))
 
             "termux-info" -> BuiltinResult.Output(buildTermuxInfo(diagnostics, installInfo))
@@ -202,8 +441,9 @@ class TerminalEngine(
     }
 
     /**
-     * Sends a command into the session's persistent interactive shell (spawning one if needed).
-     * Environment variables, `cd`, aliases, and functions persist across commands just like Termux.
+     * Sends a command into the session's persistent interactive shell (C11 POSIX PTY when
+     * `libterminalpro.so` is loaded, otherwise persistent ProcessBuilder). Environment variables,
+     * `cd`, aliases, functions, and stdin all persist across commands just like Termux.
      */
     suspend fun executeCommandInShell(
         sessionId: String,
@@ -228,12 +468,12 @@ class TerminalEngine(
         shell.lastLineWasPartial = false
 
         val normalizedCommand = expandHomeShorthand(command)
-        val wrapped = "$normalizedCommand\n__tp_ec=\$?; printf '\\n__TP_DONE_%s__:%d:%s\\n' '$token' \"\$__tp_ec\" \"\$PWD\"\n"
+        val wrapped = "$normalizedCommand\n__tp_ec=\$?; printf '\\036__TP_DONE_%s__:%d:%s\\n' '$token' \"\$__tp_ec\" \"\$PWD\"\n"
         try {
-            shell.stdin.write(wrapped)
-            shell.stdin.flush()
+            shell.transport.writeText(wrapped)
         } catch (e: Exception) {
             activeShells.remove(sessionId)
+            shell.transport.destroy()
             callbacks.onAppendLine(
                 TerminalLine(nextId(), "\u001B[31m[shell pipe closed: ${e.localizedMessage ?: "resetting"}]\u001B[0m", LineKind.ERROR),
             )
@@ -249,32 +489,26 @@ class TerminalEngine(
         ioScope.launch {
             try {
                 shell.lastLineWasPartial = false
-                shell.stdin.write(text)
-                shell.stdin.write("\n")
-                shell.stdin.flush()
+                shell.transport.writeText("$text\n")
             } catch (_: Exception) {
-                // Ignored — reader coroutine handles exit
             }
         }
     }
 
-    /**
-     * Sends Ctrl+D (EOF) to a running shell process.
-     */
-    fun sendCtrlD(sessionId: String) {
+    fun sendRawInput(sessionId: String, data: String) {
         val shell = activeShells[sessionId] ?: return
         ioScope.launch {
             try {
-                shell.stdin.write("\u0004")
-                shell.stdin.flush()
+                shell.transport.writeText(data)
             } catch (_: Exception) {
             }
         }
     }
 
-    /**
-     * Changes the working directory of an already-running persistent shell if present.
-     */
+    fun sendCtrlD(sessionId: String) = sendRawInput(sessionId, "\u0004")
+
+    fun sendCtrlZ(sessionId: String) = sendRawInput(sessionId, "\u001A")
+
     fun syncWorkingDir(sessionId: String, path: String) {
         val shell = activeShells[sessionId] ?: return
         shell.workingDir = path
@@ -282,10 +516,31 @@ class TerminalEngine(
             ioScope.launch {
                 try {
                     val escaped = path.replace("'", "'\\''")
-                    shell.stdin.write("cd '$escaped'\n")
-                    shell.stdin.flush()
+                    shell.transport.writeText("cd '$escaped'\n")
                 } catch (_: Exception) {
                 }
+            }
+        }
+    }
+
+    fun interruptSession(sessionId: String) {
+        val shell = activeShells[sessionId] ?: return
+        val cb = shell.callbacks
+        val wasRunning = shell.activeToken != null
+        if (shell.isNativePty) {
+            // In real POSIX PTY mode, ^C interrupts the foreground command while keeping shell state alive!
+            ioScope.launch { shell.transport.interrupt(wasRunning) }
+            if (wasRunning) {
+                cb?.onAppendLine(TerminalLine(nextId(), "\u001B[33m^C\u001B[0m", LineKind.SYSTEM))
+            }
+        } else {
+            // Pipe fallback cannot deliver SIGINT to child group independently, so restart cleanly
+            activeShells.remove(sessionId)
+            shell.activeToken = null
+            shell.transport.interrupt(wasRunning)
+            if (wasRunning && cb != null) {
+                cb.onAppendLine(TerminalLine(nextId(), "\u001B[33m^C\u001B[0m", LineKind.SYSTEM))
+                cb.onCommandFinished(130)
             }
         }
     }
@@ -295,77 +550,39 @@ class TerminalEngine(
         val cb = shell.callbacks
         val wasRunning = shell.activeToken != null
         shell.activeToken = null
-        try {
-            shell.stdin.write("\u0003")
-            shell.stdin.flush()
-        } catch (_: Throwable) {
-        }
-        try {
-            shell.process.destroy()
-        } catch (_: Throwable) {
-        }
+        shell.transport.destroy()
         if (wasRunning && cb != null) {
-            cb.onAppendLine(TerminalLine(nextId(), "\u001B[33m^C\u001B[0m", LineKind.SYSTEM))
+            cb.onAppendLine(TerminalLine(nextId(), "\u001B[33m[session terminated]\u001B[0m", LineKind.SYSTEM))
             cb.onCommandFinished(130)
         }
     }
 
     fun restartShellOnIdle(sessionId: String) {
-        activeShells.remove(sessionId)?.let { old ->
-            try {
-                old.process.destroy()
-            } catch (_: Throwable) {
-            }
-        }
+        activeShells.remove(sessionId)?.transport?.destroy()
     }
 
-    private fun getOrStartShell(
-        sessionId: String,
-        workingDir: String,
-        shellMode: ShellMode,
+    private fun buildEnvironmentMap(
+        shellBinary: String,
         installInfo: BootstrapInstallInfo?,
-        callbacks: ShellCommandCallbacks,
-    ): InteractiveShellSession? {
-        activeShells[sessionId]?.let { existing ->
-            val alive = try {
-                existing.process.exitValue()
-                false
-            } catch (_: IllegalThreadStateException) {
-                true
-            }
-            if (alive) return existing
-            activeShells.remove(sessionId)
-        }
-
-        val termuxBash = File(bootstrapManager.prefixDir, "bin/bash")
-        val termuxSh = File(bootstrapManager.prefixDir, "bin/sh")
-        val useTermuxShell = shellMode == ShellMode.AUTO &&
-            installInfo?.nativeExecSupported == true &&
-            (termuxBash.exists() || termuxSh.exists())
-
-        val shellBinary = when {
-            useTermuxShell && termuxBash.exists() -> termuxBash.absolutePath
-            useTermuxShell && termuxSh.exists() -> termuxSh.absolutePath
-            else -> "/system/bin/sh"
-        }
-
-        val dir = File(workingDir).takeIf { it.exists() && it.isDirectory } ?: bootstrapManager.homeDir
-        val pb = ProcessBuilder(shellBinary)
-            .directory(dir)
-            .redirectErrorStream(true)
-
-        val env = pb.environment()
+    ): LinkedHashMap<String, String> {
+        val env = LinkedHashMap<String, String>(System.getenv())
         val prefixPath = bootstrapManager.prefixDir.absolutePath
         env["PREFIX"] = prefixPath
         env["HOME"] = bootstrapManager.homeDir.absolutePath
         env["TMPDIR"] = bootstrapManager.tmpDir.absolutePath.also { bootstrapManager.tmpDir.mkdirs() }
         env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["CLICOLOR"] = "1"
         env["TERMUX_VERSION"] = "0.118.0"
         env["LANG"] = "en_US.UTF-8"
         env["SHELL"] = shellBinary
+        env["COLUMNS"] = termCols.get().toString()
+        env["LINES"] = termRows.get().toString()
+
         val existingPath = env["PATH"] ?: "/system/bin:/system/xbin"
         val termuxBin = File(bootstrapManager.prefixDir, "bin").absolutePath
         env["PATH"] = if (installInfo?.nativeExecSupported == true) "$termuxBin:$existingPath" else "$existingPath:$termuxBin"
+
         if (installInfo != null) {
             env["LD_LIBRARY_PATH"] = File(bootstrapManager.prefixDir, "lib").absolutePath
             val aptConf = File(bootstrapManager.prefixDir, "etc/apt/apt.conf")
@@ -381,38 +598,108 @@ class TerminalEngine(
             val bashrc = File(bootstrapManager.homeDir, ".bashrc")
             if (bashrc.exists()) env["BASH_ENV"] = bashrc.absolutePath
         }
+        return env
+    }
 
-        val process = try {
-            pb.start()
-        } catch (_: Exception) {
-            return null
+    private fun getOrStartShell(
+        sessionId: String,
+        workingDir: String,
+        shellMode: ShellMode,
+        installInfo: BootstrapInstallInfo?,
+        callbacks: ShellCommandCallbacks,
+    ): InteractiveShellSession? {
+        activeShells[sessionId]?.let { existing ->
+            if (existing.transport.isAlive()) return existing
+            activeShells.remove(sessionId)
+            existing.transport.destroy()
         }
 
-        val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
+        val termuxBash = File(bootstrapManager.prefixDir, "bin/bash")
+        val termuxSh = File(bootstrapManager.prefixDir, "bin/sh")
+        val useTermuxShell = shellMode == ShellMode.AUTO &&
+            installInfo?.nativeExecSupported == true &&
+            (termuxBash.exists() || termuxSh.exists())
+
+        val shellBinary = when {
+            useTermuxShell && termuxBash.exists() -> termuxBash.absolutePath
+            useTermuxShell && termuxSh.exists() -> termuxSh.absolutePath
+            else -> "/system/bin/sh"
+        }
+
+        val dir = File(workingDir).takeIf { it.exists() && it.isDirectory } ?: bootstrapManager.homeDir
+        val envMap = buildEnvironmentMap(shellBinary, installInfo)
+
+        // Prefer real C11 POSIX PTY when libterminalpro.so is compiled in
+        var transport: ShellTransport? = null
+        var isNativePty = false
+        if (NativeTerminalBridge.isLoaded) {
+            val argv = arrayOf(shellBinary)
+            val envp = envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
+            val handle = NativeTerminalBridge.spawnPty(
+                cmd = shellBinary,
+                cwd = dir.absolutePath,
+                argv = argv,
+                envp = envp,
+                rows = termRows.get(),
+                cols = termCols.get(),
+            )
+            if (handle != null) {
+                transport = NativePtyTransport(handle.masterFd, handle.childPid)
+                isNativePty = true
+            }
+        }
+
+        if (transport == null) {
+            val process = try {
+                ProcessBuilder(shellBinary)
+                    .directory(dir)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment().clear()
+                        environment().putAll(envMap)
+                    }
+                    .start()
+            } catch (_: Exception) {
+                return null
+            }
+            transport = ProcessTransport(
+                process = process,
+                stdin = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8)),
+                reader = InputStreamReader(process.inputStream, Charsets.UTF_8),
+            )
+        }
+
         val session = InteractiveShellSession(
             sessionId = sessionId,
-            process = process,
-            stdin = writer,
+            transport = transport,
+            isNativePty = isNativePty,
             shellBinary = shellBinary,
             workingDir = dir.absolutePath,
             callbacks = callbacks,
         )
         activeShells[sessionId] = session
         startStreamReader(session)
+
+        // Seed handy Termux-style aliases quietly inside the shell
+        ioScope.launch {
+            runCatching {
+                val colorFlag = if (useTermuxShell) " --color=auto" else ""
+                transport.writeText("alias ll='ls -la$colorFlag' la='ls -a$colorFlag' 2>/dev/null || true\n")
+            }
+        }
         return session
     }
 
     private fun startStreamReader(shell: InteractiveShellSession) {
         ioScope.launch {
-            val reader = InputStreamReader(shell.process.inputStream, Charsets.UTF_8)
-            val charBuf = CharArray(1024)
+            val charBuf = CharArray(2048)
             val lineBuf = StringBuilder()
 
             fun flushLine(rawText: String, isPartial: Boolean) {
                 val cb = shell.callbacks ?: return
                 val token = shell.activeToken
                 if (token != null && !isPartial) {
-                    val match = sentinelRegex.find(rawText)
+                    val match = sentinelRegex.find(rawText) ?: fallbackSentinelRegex.find(rawText)
                     if (match != null && match.groupValues[1] == token) {
                         val exitCode = match.groupValues[2].toIntOrNull() ?: 0
                         val newPwd = match.groupValues[3].trim()
@@ -421,6 +708,7 @@ class TerminalEngine(
                             cb.onWorkingDirChanged(newPwd)
                         }
                         val beforeMarker = rawText.substring(0, match.range.first)
+                            .trimEnd('\u001E', '\r')
                         if (beforeMarker.isNotEmpty()) {
                             val line = TerminalLine(
                                 if (shell.lastLineWasPartial) shell.lastLineId else nextId(),
@@ -436,28 +724,30 @@ class TerminalEngine(
                     }
                 }
 
-                // Skip empty trailing blank line inserted right before sentinel
+                // Skip empty partial placeholder & echoed wrapper commands in PTY mode
                 if (rawText.isEmpty() && isPartial) return
+                if (shell.isNativePty && (rawText.contains("__tp_ec=") || rawText.contains("__TP_DONE_"))) return
+                if (shell.isNativePty && rawText.startsWith("alias ll='ls -la")) return
 
+                val cleaned = rawText.replace("\u001E", "")
                 if (shell.lastLineWasPartial) {
-                    val updated = TerminalLine(shell.lastLineId, rawText, LineKind.NORMAL)
+                    val updated = TerminalLine(shell.lastLineId, cleaned, LineKind.NORMAL)
                     cb.onReplaceLastLine(updated)
                 } else {
                     val id = nextId()
                     shell.lastLineId = id
-                    cb.onAppendLine(TerminalLine(id, rawText, LineKind.NORMAL))
+                    cb.onAppendLine(TerminalLine(id, cleaned, LineKind.NORMAL))
                 }
                 shell.lastLineWasPartial = isPartial
             }
 
             try {
                 while (true) {
-                    val count = reader.read(charBuf)
-                    if (count == -1) break
+                    val count = shell.transport.readInto(charBuf)
+                    if (count <= 0) break
                     for (i in 0 until count) {
                         when (val ch = charBuf[i]) {
                             '\r' -> {
-                                // Carriage return overwrites current line (e.g., apt / curl progress bars)
                                 if (lineBuf.isNotEmpty()) {
                                     flushLine(lineBuf.toString(), isPartial = true)
                                     lineBuf.clear()
@@ -467,13 +757,17 @@ class TerminalEngine(
                                 flushLine(lineBuf.toString(), isPartial = false)
                                 lineBuf.clear()
                             }
+                            '\b' -> {
+                                if (lineBuf.isNotEmpty()) {
+                                    lineBuf.deleteCharAt(lineBuf.lastIndex)
+                                }
+                            }
                             else -> lineBuf.append(ch)
                         }
                     }
-                    // Flush incomplete prompt lines immediately (e.g., `read -p "Name: "`, `[Y/n]`)
                     if (lineBuf.isNotEmpty()) {
                         val partial = lineBuf.toString()
-                        if (!partial.contains("__TP_DONE_")) {
+                        if (!partial.contains("__TP_DONE_") && !partial.contains("\u001E") && !partial.contains("__tp_ec=")) {
                             flushLine(partial, isPartial = true)
                         }
                     }
@@ -481,6 +775,7 @@ class TerminalEngine(
             } catch (_: Exception) {
                 // Process destroyed or stream closed
             } finally {
+                shell.transport.destroy()
                 if (activeShells[shell.sessionId] === shell) {
                     activeShells.remove(shell.sessionId)
                     if (shell.activeToken != null) {
@@ -492,25 +787,92 @@ class TerminalEngine(
         }
     }
 
+    /**
+     * Quote-aware tilde expansion: expands leading `~` and `~/...` outside single/double quotes
+     * while preserving literal `~` inside `'~'` or `"~"`.
+     */
     private fun expandHomeShorthand(cmd: String): String {
-        return cmd.replace(Regex("(?<=\\s|^)~(?=/|\\s|\$)"), bootstrapManager.homeDir.absolutePath)
+        val home = bootstrapManager.homeDir.absolutePath
+        val out = StringBuilder(cmd.length + 16)
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var i = 0
+        while (i < cmd.length) {
+            val ch = cmd[i]
+            if (escaped) {
+                out.append(ch)
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\' && !inSingle) {
+                out.append(ch)
+                escaped = true
+                i++
+                continue
+            }
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == '"' && !inSingle) {
+                inDouble = !inDouble
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == '~' && !inSingle && !inDouble) {
+                val prevOk = i == 0 || cmd[i - 1].isWhitespace() || cmd[i - 1] == '=' || cmd[i - 1] == ':'
+                val nextOk = i + 1 == cmd.length || cmd[i + 1] == '/' || cmd[i + 1].isWhitespace()
+                if (prevOk && nextOk) {
+                    out.append(home)
+                    i++
+                    continue
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun stripSurroundingQuotes(s: String): String {
+        if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith('\'') && s.endsWith('\'')))) {
+            return s.substring(1, s.lastIndex)
+        }
+        return s
     }
 
     fun completeInput(input: String, workingDir: String): List<String> {
         if (input.isBlank()) return emptyList()
-        val parts = input.split(" ")
-        val lastToken = parts.last()
-        if (parts.size == 1 && !lastToken.contains("/")) {
-            return builtinCommands.filter { it.startsWith(lastToken, ignoreCase = true) && it != lastToken }.take(8)
+        val lastSpace = input.lastIndexOf(' ')
+        val lastToken = if (lastSpace == -1) input else input.substring(lastSpace + 1)
+        if (lastToken.isEmpty()) return emptyList()
+
+        if (lastSpace == -1 && !lastToken.contains("/")) {
+            val builtinMatches = builtinCommands.filter {
+                it.startsWith(lastToken, ignoreCase = true) && it != lastToken
+            }
+            val dirMatches = completePathToken(lastToken, workingDir)
+            return (builtinMatches + dirMatches).distinct().take(10)
         }
+        return completePathToken(lastToken, workingDir)
+    }
+
+    private fun completePathToken(lastToken: String, workingDir: String): List<String> {
         val baseDir: File
         val prefix: String
+        val dirPrefix: String
         if (lastToken.contains("/")) {
             val slashIdx = lastToken.lastIndexOf("/")
-            val dirPart = lastToken.substring(0, slashIdx + 1)
+            dirPrefix = lastToken.substring(0, slashIdx + 1)
             prefix = lastToken.substring(slashIdx + 1)
-            baseDir = resolvePath(dirPart, workingDir)
+            baseDir = resolvePath(dirPrefix, workingDir)
         } else {
+            dirPrefix = ""
             baseDir = File(workingDir)
             prefix = lastToken
         }
@@ -518,9 +880,8 @@ class TerminalEngine(
         return baseDir.listFiles()
             ?.filter { it.name.startsWith(prefix, ignoreCase = true) }
             ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-            ?.take(8)
+            ?.take(10)
             ?.map { file ->
-                val dirPrefix = if (lastToken.contains("/")) lastToken.substring(0, lastToken.lastIndexOf("/") + 1) else ""
                 dirPrefix + file.name + if (file.isDirectory) "/" else ""
             }
             ?: emptyList()
@@ -550,6 +911,7 @@ class TerminalEngine(
             "\u001B[1;32m   └──────────┘\u001B[0m   \u001B[1;32mHost:\u001B[0m ${d.manufacturer} ${d.model}",
             "                  \u001B[1;32mKernel:\u001B[0m ${d.kernelVersion}",
             "                  \u001B[1;32mArch:\u001B[0m ${d.detectedArch.zipArch} (${d.supportedAbis.joinToString(", ")})",
+            "                  \u001B[1;32mPTY:\u001B[0m ${if (NativeTerminalBridge.isLoaded) "C11 POSIX PTY (${termCols.get()}x${termRows.get()})" else "JVM Pipe (${termCols.get()}x${termRows.get()})"}",
             "                  \u001B[1;32mCPU:\u001B[0m ${d.cpuCores} cores",
             "                  \u001B[1;32mMemory:\u001B[0m ${ramUsed} MiB / ${d.totalRamMb} MiB",
             "                  \u001B[1;32mStorage:\u001B[0m ${storageUsed} MiB / ${d.totalStorageMb} MiB",
@@ -567,8 +929,9 @@ class TerminalEngine(
             add("\u001B[1;32mTerminal Pro · Termux Environment Info\u001B[0m")
             add("Package name : ${d.packageName}")
             add("TERMUX_APP   : Terminal Pro v1.0")
-            add("Shell Engine : Persistent Interactive (stdin/stdout)")
+            add("Shell Engine : ${if (NativeTerminalBridge.isLoaded) "C11 POSIX PTY (live isatty)" else "Persistent Interactive (stdin/stdout)"}")
             add("Native Core  : ${NativeTerminalBridge.engineLabel()}")
+            add("Grid Size    : ${termCols.get()} cols × ${termRows.get()} rows")
             add("PREFIX       : ${d.prefixPath}")
             add("HOME         : ${d.homePath}")
             add("TMPDIR       : ${d.prefixPath}/tmp")

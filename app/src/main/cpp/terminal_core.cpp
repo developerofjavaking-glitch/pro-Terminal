@@ -67,6 +67,14 @@ std::string strip_ansi_sequences(std::string_view input) {
                     ++i;
                 }
                 continue;
+            } else if (next == '(' || next == ')' || next == '*' || next == '+') {
+                // Character-set designation: ESC ( B
+                i = (i + 3 <= n) ? i + 3 : n;
+                continue;
+            } else if (next == '=' || next == '>' || next == 'c' || next == '7' || next == '8' || next == 'M') {
+                // Single-character terminal control escapes
+                i += 2;
+                continue;
             }
         }
         out.push_back(input[i]);
@@ -110,6 +118,15 @@ std::vector<char*> build_cstr_ptrs(std::vector<std::string>& strings) {
     }
     ptrs.push_back(nullptr);
     return ptrs;
+}
+
+jintArray make_int_pair(JNIEnv* env, jint first, jint second) {
+    jintArray out = env->NewIntArray(2);
+    if (out != nullptr) {
+        jint pair[2] = { first, second };
+        env->SetIntArrayRegion(out, 0, 2, pair);
+    }
+    return out;
 }
 
 } // namespace
@@ -180,7 +197,13 @@ Java_com_example_core_NativeTerminalBridge_nativeSpawnPty(
     jint rows,
     jint cols
 ) {
+    if (cmd_j == nullptr) {
+        return make_int_pair(env, -22, -1);
+    }
     const char* cmd = env->GetStringUTFChars(cmd_j, nullptr);
+    if (cmd == nullptr) {
+        return make_int_pair(env, -12, -1);
+    }
     const char* cwd = cwd_j != nullptr ? env->GetStringUTFChars(cwd_j, nullptr) : nullptr;
 
     std::vector<std::string> argv_strs = jstring_array_to_vec(env, argv_j);
@@ -196,12 +219,63 @@ Java_com_example_core_NativeTerminalBridge_nativeSpawnPty(
     }
     env->ReleaseStringUTFChars(cmd_j, cmd);
 
-    jintArray out = env->NewIntArray(2);
-    if (out != nullptr) {
-        jint pair[2] = { static_cast<jint>(master_fd), static_cast<jint>(pid) };
-        env->SetIntArrayRegion(out, 0, 2, pair);
+    return make_int_pair(env, static_cast<jint>(master_fd), static_cast<jint>(pid));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_core_NativeTerminalBridge_nativeReadPty(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jint master_fd,
+    jbyteArray buffer_j,
+    jint max_len
+) {
+    if (master_fd < 0 || buffer_j == nullptr || max_len <= 0) {
+        return -22;
     }
-    return out;
+    const jsize cap = env->GetArrayLength(buffer_j);
+    const jint to_read = (max_len < cap) ? max_len : cap;
+    if (to_read <= 0) return 0;
+
+    std::vector<uint8_t> tmp(static_cast<size_t>(to_read));
+    const ssize_t n = tp_pty_read(master_fd, tmp.data(), static_cast<size_t>(to_read));
+    if (n > 0) {
+        env->SetByteArrayRegion(
+            buffer_j,
+            0,
+            static_cast<jsize>(n),
+            reinterpret_cast<const jbyte*>(tmp.data())
+        );
+    }
+    return static_cast<jint>(n);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_core_NativeTerminalBridge_nativeWritePty(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jint master_fd,
+    jbyteArray data_j,
+    jint len
+) {
+    if (master_fd < 0 || data_j == nullptr || len < 0) {
+        return -22;
+    }
+    if (len == 0) return 0;
+    const jsize cap = env->GetArrayLength(data_j);
+    const jint to_write = (len < cap) ? len : cap;
+
+    jbyte* raw = env->GetByteArrayElements(data_j, nullptr);
+    if (raw == nullptr) {
+        return -12;
+    }
+    const ssize_t written = tp_pty_write(
+        master_fd,
+        reinterpret_cast<const uint8_t*>(raw),
+        static_cast<size_t>(to_write)
+    );
+    env->ReleaseByteArrayElements(data_j, raw, JNI_ABORT);
+    return static_cast<jint>(written);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -213,6 +287,16 @@ Java_com_example_core_NativeTerminalBridge_nativeResizePty(
     jint cols
 ) {
     return tp_pty_resize(master_fd, rows, cols);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_core_NativeTerminalBridge_nativeSetPtyEcho(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint master_fd,
+    jboolean enabled
+) {
+    return tp_pty_set_echo(master_fd, enabled ? 1 : 0);
 }
 
 extern "C" JNIEXPORT jint JNICALL

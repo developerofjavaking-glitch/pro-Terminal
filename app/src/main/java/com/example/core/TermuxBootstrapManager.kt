@@ -333,6 +333,9 @@ class TermuxBootstrapManager(private val context: Context) {
                 }
             }
         }
+        if (extractedCount == 0) {
+            throw IllegalStateException("Archive contained no extractable files. Verify the Termux bootstrap ZIP.")
+        }
         onLog("[OK] Extracted $extractedCount files.")
 
         // Create declared Termux symbolic links (rewriting any hardcoded com.termux targets)
@@ -347,7 +350,13 @@ class TermuxBootstrapManager(private val context: Context) {
             val target = rewriteTermuxPaths(rawTarget, targetPrefix, targetHome)
             if (target != rawTarget) rewrittenLinks++
             val linkFile = File(stagingDir, linkPath)
-            if (linkFile.canonicalPath.startsWith(canonicalStaging) || linkPath.startsWith("./") || !linkPath.contains("..")) {
+            val safeLink = !linkPath.startsWith("/") &&
+                runCatching {
+                    val parentCanonical = linkFile.parentFile?.canonicalPath ?: return@runCatching false
+                    parentCanonical.startsWith(canonicalStaging) || parentCanonical == stagingDir.canonicalPath
+                }.getOrDefault(false) &&
+                runCatching { linkFile.canonicalPath.startsWith(canonicalStaging) }.getOrDefault(false)
+            if (safeLink) {
                 try {
                     linkFile.parentFile?.mkdirs()
                     if (linkFile.exists() || isSymlink(linkFile)) linkFile.delete()
@@ -517,7 +526,7 @@ class TermuxBootstrapManager(private val context: Context) {
                 } catch (_: Throwable) {
                     return@forEach
                 }
-                if (!text.contains("com.termux/files/")) return@forEach
+                if (!NativeTerminalBridge.hasLegacyTermuxPrefix(text)) return@forEach
 
                 val updated = rewriteTermuxPaths(text, targetPrefix, targetHome)
                 if (updated == text) return@forEach
@@ -597,6 +606,8 @@ class TermuxBootstrapManager(private val context: Context) {
                 export HOME="${homeDir.absolutePath}"
                 export TMPDIR="${tmpDir.absolutePath}"
                 export TERM="xterm-256color"
+                export COLORTERM="truecolor"
+                export CLICOLOR="1"
                 export LANG="en_US.UTF-8"
                 export PATH="$p/bin:/system/bin:/system/xbin"
                 export LD_LIBRARY_PATH="$p/lib"
@@ -605,8 +616,11 @@ class TermuxBootstrapManager(private val context: Context) {
                 export SSL_CERT_FILE="$p/etc/tls/cert.pem"
                 export CURL_CA_BUNDLE="$p/etc/tls/cert.pem"
                 export TERMINFO="$p/share/terminfo"
-                alias ll='ls -la'
-                alias la='ls -a'
+                export PS1='\[\e[1;32m\]\w \$\[\e[0m\] '
+                alias ls='ls --color=auto'
+                alias grep='grep --color=auto'
+                alias ll='ls -la --color=auto'
+                alias la='ls -a --color=auto'
                 alias cls='clear'
                 """.trimIndent() + "\n",
             )
@@ -685,13 +699,17 @@ class TermuxBootstrapManager(private val context: Context) {
 
     private fun countFiles(dir: File): Int {
         var count = 0
-        dir.walkTopDown().forEach { if (it.isFile) count++ }
+        dir.walkTopDown()
+            .onEnter { !isSymlink(it) }
+            .forEach { if (!isSymlink(it) && it.isFile) count++ }
         return count
     }
 
     private fun directorySize(dir: File): Long {
         var total = 0L
-        dir.walkTopDown().forEach { if (it.isFile) total += it.length() }
+        dir.walkTopDown()
+            .onEnter { !isSymlink(it) }
+            .forEach { if (!isSymlink(it) && it.isFile) total += it.length() }
         return total
     }
 }

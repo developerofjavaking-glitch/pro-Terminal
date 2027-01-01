@@ -337,6 +337,8 @@ private fun TerminalProApp(
                                     onCursorRight = viewModel::moveCursorRight,
                                     onCursorHome = viewModel::moveCursorHome,
                                     onCursorEnd = viewModel::moveCursorEnd,
+                                    onEscape = viewModel::handleEscapeKey,
+                                    onTerminalSizeChanged = viewModel::onTerminalSizeChanged,
                                     onFontSizeChange = viewModel::setFontSize,
                                     modifier = Modifier.weight(1f),
                                 )
