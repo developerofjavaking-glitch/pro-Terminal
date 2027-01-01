@@ -17,6 +17,10 @@ on:
           - debug
           - release
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -24,20 +28,51 @@ jobs:
   build-apk:
     name: Build Direct Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK & accept licenses
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" \
+            "$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Could not find preinstalled sdkmanager in ${SDK_ROOT}"
+            exit 1
+          fi
+
+          echo "Using preinstalled sdkmanager: ${SDKMANAGER}"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
+
+          # Accept all Android SDK licenses without installing removed legacy 'tools' package
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools"
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -57,15 +92,20 @@ jobs:
           fi
 
       - name: Ensure gradlew is executable
+        id: gradle_cmd
+        shell: bash
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Debug APK
-        if: github.event.inputs.build_type != 'release'
+        if: github.event.inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/v')
         run: |
-          ./gradlew :app:assembleDebug --stacktrace
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/debug/app-debug.apk artifacts/Terminal-Pro-debug.apk
 
@@ -89,18 +129,18 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleRelease --stacktrace
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleRelease --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/release/app-release.apk artifacts/Terminal-Pro-release.apk
 
       - name: Fallback Release-Tagged Debug APK (no release keystore configured)
         if: (github.event.inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/v')) && steps.release_sign.outputs.signed != 'true'
         run: |
-          ./gradlew :app:assembleDebug --stacktrace
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --no-daemon --stacktrace
           mkdir -p artifacts
           cp app/build/outputs/apk/debug/app-debug.apk artifacts/Terminal-Pro-universal.apk
 
-      - name: Rename and inspect APK artifacts
+      - name: Inspect APK artifacts & write build summary
         run: |
           ls -lh artifacts/
           {
@@ -111,6 +151,7 @@ jobs:
             echo "| **App Name** | Terminal Pro |"
             echo "| **Package ID** | \`ttkno.terminalrop.bdcreator.talha\` |"
             echo "| **Commit** | \`${{ github.sha }}\` |"
+            echo "| **Runner** | \`ubuntu-latest\` (JDK 17 · preinstalled SDK) |"
             echo ""
             echo "### Generated APKs"
             for f in artifacts/*.apk; do

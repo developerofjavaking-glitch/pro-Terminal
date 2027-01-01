@@ -63,12 +63,15 @@ sealed interface BootstrapPhase {
         val bytesRead: Long,
         val totalBytes: Long,
         val speedBytesPerSec: Long,
+        val etaSeconds: Long?,
         val sourceUrl: String,
     ) : BootstrapPhase
 
     data class Extracting(
         val arch: TermuxArch,
         val filesExtracted: Int,
+        val bytesProcessed: Long,
+        val totalZipBytes: Long,
         val currentEntry: String,
     ) : BootstrapPhase
 
@@ -76,6 +79,7 @@ sealed interface BootstrapPhase {
         val arch: TermuxArch,
         val symlinksCreated: Int,
         val totalSymlinks: Int,
+        val currentLink: String = "",
     ) : BootstrapPhase
 
     data class Configuring(

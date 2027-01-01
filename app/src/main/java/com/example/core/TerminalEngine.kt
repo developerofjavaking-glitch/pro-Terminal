@@ -231,7 +231,8 @@ class TerminalEngine(
             .redirectErrorStream(true)
 
         val env = pb.environment()
-        env["PREFIX"] = bootstrapManager.prefixDir.absolutePath
+        val prefixPath = bootstrapManager.prefixDir.absolutePath
+        env["PREFIX"] = prefixPath
         env["HOME"] = bootstrapManager.homeDir.absolutePath
         env["TMPDIR"] = bootstrapManager.tmpDir.absolutePath.also { bootstrapManager.tmpDir.mkdirs() }
         env["TERM"] = "xterm-256color"
@@ -242,6 +243,18 @@ class TerminalEngine(
         env["PATH"] = if (installInfo?.nativeExecSupported == true) "$termuxBin:$existingPath" else "$existingPath:$termuxBin"
         if (installInfo != null) {
             env["LD_LIBRARY_PATH"] = File(bootstrapManager.prefixDir, "lib").absolutePath
+            val aptConf = File(bootstrapManager.prefixDir, "etc/apt/apt.conf")
+            if (aptConf.exists()) env["APT_CONFIG"] = aptConf.absolutePath
+            env["DPKG_ADMINDIR"] = File(bootstrapManager.prefixDir, "var/lib/dpkg").absolutePath
+            val caCert = File(bootstrapManager.prefixDir, "etc/tls/cert.pem")
+            if (caCert.exists()) {
+                env["SSL_CERT_FILE"] = caCert.absolutePath
+                env["CURL_CA_BUNDLE"] = caCert.absolutePath
+            }
+            val terminfo = File(bootstrapManager.prefixDir, "share/terminfo")
+            if (terminfo.exists()) env["TERMINFO"] = terminfo.absolutePath
+            val bashrc = File(bootstrapManager.homeDir, ".bashrc")
+            if (bashrc.exists()) env["BASH_ENV"] = bashrc.absolutePath
         }
         envOverrides.forEach { (k, v) -> env[k] = v }
 

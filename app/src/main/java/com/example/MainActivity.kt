@@ -198,6 +198,11 @@ private fun TerminalProApp(viewModel: TerminalViewModel) {
                             altActive = altActive,
                             completions = completions,
                             preferences = preferences,
+                            bootstrapPhase = bootstrapPhase,
+                            onOpenBootstrap = { viewModel.navigateTo(AppScreen.BOOTSTRAP) },
+                            onRetryBootstrap = { viewModel.startBootstrapDownload(streamToTerminal = true) },
+                            onCancelBootstrap = viewModel::cancelBootstrap,
+                            onDismissBootstrapBanner = viewModel::dismissBootstrapBanner,
                             onInputChange = viewModel::updateInput,
                             onSubmit = viewModel::submitCurrentInput,
                             onInterrupt = viewModel::interruptActiveSession,
@@ -226,7 +231,7 @@ private fun TerminalProApp(viewModel: TerminalViewModel) {
                             symlinksPreview = symlinksPreview,
                             onBack = { viewModel.navigateTo(AppScreen.TERMINAL) },
                             onSelectArch = viewModel::selectBootstrapArch,
-                            onInstallOfficial = viewModel::startBootstrapDownload,
+                            onInstallOfficial = { viewModel.startBootstrapDownload(streamToTerminal = true) },
                             onImportLocalZip = {
                                 zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                             },

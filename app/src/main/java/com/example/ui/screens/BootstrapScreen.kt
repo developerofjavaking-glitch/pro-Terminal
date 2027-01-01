@@ -359,8 +359,9 @@ fun BootstrapScreen(
                                             color = colors.accent,
                                             trackColor = colors.elevated,
                                         )
+                                        val etaSuffix = phase.etaSeconds?.let { " · ETA ${it}s" } ?: ""
                                         Text(
-                                            text = "${DeviceSpecs.formatBytes(phase.bytesRead)} / ${DeviceSpecs.formatBytes(phase.totalBytes)} (${(fraction * 100).toInt()}%) · ${DeviceSpecs.formatBytes(phase.speedBytesPerSec)}/s",
+                                            text = "${DeviceSpecs.formatBytes(phase.bytesRead)} / ${DeviceSpecs.formatBytes(phase.totalBytes)} (${(fraction * 100).toInt()}%) · ${DeviceSpecs.formatBytes(phase.speedBytesPerSec)}/s$etaSuffix",
                                             fontFamily = JetBrainsMonoFamily,
                                             fontSize = 11.sp,
                                             color = colors.mutedForeground,
@@ -380,14 +381,16 @@ fun BootstrapScreen(
                                     }
                                 }
                                 is BootstrapPhase.Extracting -> {
+                                    val frac = (phase.bytesProcessed.toFloat() / phase.totalZipBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                                     Text(
-                                        text = "Extracting archive… (${phase.filesExtracted} files)",
+                                        text = "Extracting archive… ${(frac * 100).toInt()}% (${phase.filesExtracted} files)",
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp,
                                         color = colors.accent,
                                     )
                                     LinearProgressIndicator(
+                                        progress = { frac },
                                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                                         color = colors.accent,
                                         trackColor = colors.elevated,
@@ -406,7 +409,7 @@ fun BootstrapScreen(
                                         (phase.symlinksCreated.toFloat() / phase.totalSymlinks).coerceIn(0f, 1f)
                                     } else 1f
                                     Text(
-                                        text = "Creating POSIX symlinks (${phase.symlinksCreated}/${phase.totalSymlinks})…",
+                                        text = "Creating POSIX symlinks (${phase.symlinksCreated}/${phase.totalSymlinks}) · ${(frac * 100).toInt()}%",
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp,
@@ -418,6 +421,16 @@ fun BootstrapScreen(
                                         color = colors.accent,
                                         trackColor = colors.elevated,
                                     )
+                                    if (phase.currentLink.isNotEmpty()) {
+                                        Text(
+                                            text = "ln -s ${phase.currentLink}",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 is BootstrapPhase.Configuring -> {
                                     Text(

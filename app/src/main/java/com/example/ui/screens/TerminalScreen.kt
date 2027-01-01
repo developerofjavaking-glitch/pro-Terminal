@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.AnsiParser
+import com.example.core.DeviceSpecs
+import com.example.model.BootstrapPhase
 import com.example.model.CursorStyle
 import com.example.model.LineKind
 import com.example.model.TerminalPreferencesState
@@ -70,6 +72,11 @@ import com.example.model.TerminalSession
 import com.example.ui.components.ExtraKeysBar
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTerminalColors
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.TextButton
 
 @Composable
 fun TerminalScreen(
@@ -80,6 +87,11 @@ fun TerminalScreen(
     altActive: Boolean,
     completions: List<String>,
     preferences: TerminalPreferencesState,
+    bootstrapPhase: BootstrapPhase,
+    onOpenBootstrap: () -> Unit,
+    onRetryBootstrap: () -> Unit,
+    onCancelBootstrap: () -> Unit,
+    onDismissBootstrapBanner: () -> Unit,
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onInterrupt: () -> Unit,
@@ -119,11 +131,27 @@ fun TerminalScreen(
         label = "cursor_alpha",
     )
 
+    val showBootstrapBanner = bootstrapPhase is BootstrapPhase.Downloading ||
+        bootstrapPhase is BootstrapPhase.Extracting ||
+        bootstrapPhase is BootstrapPhase.Linking ||
+        bootstrapPhase is BootstrapPhase.Configuring ||
+        bootstrapPhase is BootstrapPhase.Failed
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
+        AnimatedVisibility(visible = showBootstrapBanner) {
+            LiveBootstrapBanner(
+                phase = bootstrapPhase,
+                onOpenDetails = onOpenBootstrap,
+                onRetry = onRetryBootstrap,
+                onCancel = onCancelBootstrap,
+                onDismiss = onDismissBootstrapBanner,
+            )
+        }
+
         if (session?.isRunning == true) {
             LinearProgressIndicator(
                 modifier = Modifier
@@ -394,3 +422,171 @@ private fun TerminalCursorGlyph(
         )
     }
 }
+
+@Composable
+private fun LiveBootstrapBanner(
+    phase: BootstrapPhase,
+    onOpenDetails: () -> Unit,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalTerminalColors.current
+    val isFailed = phase is BootstrapPhase.Failed
+    val borderColor = if (isFailed) colors.ansi[1].copy(alpha = 0.7f) else colors.accent.copy(alpha = 0.5f)
+
+    val title: String
+    val subtitle: String
+    val progress: Float?
+
+    when (phase) {
+        is BootstrapPhase.Downloading -> {
+            val pct = if (phase.totalBytes > 0) {
+                (phase.bytesRead.toFloat() / phase.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else null
+            val pctText = pct?.let { " ${(it * 100).toInt()}%" } ?: ""
+            val etaText = phase.etaSeconds?.let { " · ETA ${it}s" } ?: ""
+            title = "Installing Termux ${phase.arch.zipArch}$pctText"
+            subtitle = if (phase.totalBytes > 0) {
+                "${DeviceSpecs.formatBytes(phase.bytesRead)} / ${DeviceSpecs.formatBytes(phase.totalBytes)} · ${DeviceSpecs.formatBytes(phase.speedBytesPerSec)}/s$etaText"
+            } else {
+                "${DeviceSpecs.formatBytes(phase.bytesRead)} · ${DeviceSpecs.formatBytes(phase.speedBytesPerSec)}/s"
+            }
+            progress = pct
+        }
+        is BootstrapPhase.Extracting -> {
+            val frac = (phase.bytesProcessed.toFloat() / phase.totalZipBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            title = "Extracting Termux PREFIX ${(frac * 100).toInt()}%"
+            subtitle = "${phase.filesExtracted} files · ${phase.currentEntry}"
+            progress = frac
+        }
+        is BootstrapPhase.Linking -> {
+            val frac = if (phase.totalSymlinks > 0) {
+                (phase.symlinksCreated.toFloat() / phase.totalSymlinks.toFloat()).coerceIn(0f, 1f)
+            } else 1f
+            title = "Linking POSIX Symlinks ${(frac * 100).toInt()}%"
+            subtitle = "${phase.symlinksCreated}/${phase.totalSymlinks} · ${phase.currentLink}"
+            progress = frac
+        }
+        is BootstrapPhase.Configuring -> {
+            title = "Finalizing Termux Environment"
+            subtitle = phase.message
+            progress = null
+        }
+        is BootstrapPhase.Failed -> {
+            title = "Bootstrap install paused"
+            subtitle = phase.reason
+            progress = null
+        }
+        else -> {
+            title = ""
+            subtitle = ""
+            progress = null
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .border(width = 0.8.dp, color = borderColor)
+            .clickable(onClick = onOpenDetails)
+            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
+            .testTag("live_bootstrap_banner"),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (isFailed) Icons.Filled.Refresh else Icons.Filled.Download,
+                contentDescription = null,
+                tint = if (isFailed) colors.ansi[1] else colors.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp,
+                    color = if (isFailed) colors.ansi[1] else colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    color = colors.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isFailed) {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("banner_retry_bootstrap"),
+                ) {
+                    Text(
+                        text = "Retry",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = colors.accent,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("banner_dismiss_bootstrap"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("banner_cancel_bootstrap"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        if (!isFailed) {
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = colors.accent,
+                    trackColor = colors.elevated,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = colors.accent,
+                    trackColor = colors.elevated,
+                )
+            }
+        }
+    }
+}
+

@@ -106,15 +106,36 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             val savedInfo = prefsRepo.bootstrapInfoFlow.first()
             val liveInfo = bootstrapManager.inspectCurrentInstall(savedInfo)
             _installInfo.value = liveInfo
+            if (_sessions.value.isEmpty()) {
+                createSession()
+            }
             if (liveInfo != null) {
                 _bootstrapPhase.value = BootstrapPhase.Installed(liveInfo)
                 _bootstrapLogs.value = listOf(
                     "[OK] Detected existing Termux PREFIX (${liveInfo.arch})",
                     "[INFO] ${liveInfo.fileCount} files · ${liveInfo.symlinkCount} symlinks",
                 )
-            }
-            if (_sessions.value.isEmpty()) {
-                createSession()
+                viewModelScope.launch {
+                    val patched = bootstrapManager.ensurePatchedIfNeeded(
+                        arch = _selectedArch.value,
+                        onLog = { msg ->
+                            _bootstrapLogs.update { (it + msg).takeLast(200) }
+                            appendSystemLogToActive(colorizeBootstrapLog(msg))
+                        },
+                    )
+                    if (patched) {
+                        val refreshed = bootstrapManager.inspectCurrentInstall(liveInfo)
+                        if (refreshed != null) {
+                            _installInfo.value = refreshed
+                            _bootstrapPhase.value = BootstrapPhase.Installed(refreshed)
+                            prefsRepo.saveBootstrapInfo(refreshed)
+                        }
+                    }
+                }
+            } else {
+                // Real-time automatic Termux bootstrap install on first launch
+                appendSystemLogToActive("\u001B[1;36m[BOOTSTRAP]\u001B[0m Auto-starting real-time Termux ${_selectedArch.value.zipArch} install…")
+                startBootstrapDownload(streamToTerminal = true)
             }
         }
     }
@@ -450,7 +471,41 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         _selectedArch.value = arch
     }
 
-    fun startBootstrapDownload() {
+    private fun appendSystemLogToActive(text: String) {
+        val targetId = _activeSessionId.value.ifEmpty { _sessions.value.firstOrNull()?.id ?: return }
+        appendLine(targetId, TerminalLine(engine.nextId(), text, LineKind.SYSTEM))
+    }
+
+    private fun shouldMirrorLogToTerminal(msg: String): Boolean {
+        return msg.startsWith("[HTTP]") ||
+            msg.startsWith("[SHA256]") ||
+            msg.startsWith("[OK]") ||
+            msg.startsWith("[EXTRACT]") ||
+            msg.startsWith("[LINK]") ||
+            msg.startsWith("[DONE]") ||
+            msg.startsWith("[ERR]") ||
+            msg.startsWith("[WARN]") ||
+            msg.startsWith("[NOTE]") ||
+            msg.startsWith("[PATCH]")
+    }
+
+    private fun colorizeBootstrapLog(msg: String): String {
+        return when {
+            msg.startsWith("[ERR]") -> "\u001B[31m$msg\u001B[0m"
+            msg.startsWith("[OK]") || msg.startsWith("[DONE]") -> "\u001B[1;32m$msg\u001B[0m"
+            msg.startsWith("[WARN]") || msg.startsWith("[NOTE]") -> "\u001B[33m$msg\u001B[0m"
+            msg.startsWith("[HTTP]") || msg.startsWith("[SHA256]") -> "\u001B[36m$msg\u001B[0m"
+            else -> msg
+        }
+    }
+
+    fun dismissBootstrapBanner() {
+        if (_bootstrapPhase.value is BootstrapPhase.Failed) {
+            _bootstrapPhase.value = BootstrapPhase.NotInstalled
+        }
+    }
+
+    fun startBootstrapDownload(streamToTerminal: Boolean = true) {
         if (bootstrapJob?.isActive == true) return
         val arch = _selectedArch.value
         val mirror = preferences.value.bootstrapMirrorBaseUrl
@@ -462,7 +517,12 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 arch = arch,
                 mirrorBaseUrl = mirror,
                 onPhase = { _bootstrapPhase.value = it },
-                onLog = { msg -> _bootstrapLogs.update { (it + msg).takeLast(200) } },
+                onLog = { msg ->
+                    _bootstrapLogs.update { (it + msg).takeLast(200) }
+                    if (streamToTerminal && shouldMirrorLogToTerminal(msg)) {
+                        appendSystemLogToActive(colorizeBootstrapLog(msg))
+                    }
+                },
             )
             result.onSuccess { info ->
                 _installInfo.value = info

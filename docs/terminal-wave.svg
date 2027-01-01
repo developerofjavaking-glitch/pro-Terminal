@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 110" width="960" height="110">
+  <defs>
+    <linearGradient id="waveGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A0E14"/>
+      <stop offset="25%" stop-color="#133A24"/>
+      <stop offset="50%" stop-color="#39D353"/>
+      <stop offset="75%" stop-color="#0E3440"/>
+      <stop offset="100%" stop-color="#0A0E14"/>
+    </linearGradient>
+    <linearGradient id="waveGrad2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A0E14"/>
+      <stop offset="35%" stop-color="#1C2938"/>
+      <stop offset="65%" stop-color="#22D3EE" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#0A0E14"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="110" rx="14" fill="#0A0E14"/>
+  <path d="M0,62 C160,22 320,98 480,58 C640,18 800,92 960,52 L960,110 L0,110 Z" fill="url(#waveGrad2)" opacity="0.45"/>
+  <path d="M0,74 C180,36 340,94 480,68 C620,42 780,88 960,64" fill="none" stroke="url(#waveGrad1)" stroke-width="2.5"/>
+  <text x="480" y="38" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#39D353" letter-spacing="1.2">~ $ echo "Terminal Pro · ttkno.terminalrop.bdcreator.talha"</text>
+  <text x="480" y="92" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11.5" fill="#8B9EB3">Crafted by bdcreator · talha  |  Kotlin · Jetpack Compose · Official Termux Bootstrapper</text>
+</svg>

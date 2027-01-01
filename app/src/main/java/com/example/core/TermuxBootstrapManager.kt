@@ -3,6 +3,7 @@ package com.example.core
 import android.content.Context
 import android.net.Uri
 import android.system.Os
+import android.system.OsConstants
 import com.example.model.BootstrapInstallInfo
 import com.example.model.BootstrapPhase
 import com.example.model.TermuxArch
@@ -29,6 +30,15 @@ class TermuxBootstrapManager(private val context: Context) {
     val tmpDir: File get() = File(prefixDir, "tmp")
     val symlinksFile: File get() = File(prefixDir, "SYMLINKS.txt")
     private val cacheZipFile: File get() = File(context.cacheDir, "termux-bootstrap-download.zip")
+    private val patchMarkerFile: File get() = File(prefixDir, ".terminal_pro_patched_v1")
+
+    companion object {
+        const val TERMUX_OLD_PREFIX = "/data/data/com.termux/files/usr"
+        const val TERMUX_OLD_HOME = "/data/data/com.termux/files/home"
+        const val TERMUX_OLD_PREFIX_ALT = "/data/user/0/com.termux/files/usr"
+        const val TERMUX_OLD_HOME_ALT = "/data/user/0/com.termux/files/home"
+        private const val MAX_PATCH_FILE_BYTES = 2L * 1024L * 1024L
+    }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -108,6 +118,9 @@ class TermuxBootstrapManager(private val context: Context) {
                 body.byteStream().use { input ->
                     FileOutputStream(cacheZipFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
+                        var windowBytes = 0L
+                        var windowStart = System.currentTimeMillis()
+                        var smoothedSpeed = 0L
                         while (true) {
                             coroutineContext.ensureActive()
                             val count = input.read(buffer)
@@ -115,16 +128,26 @@ class TermuxBootstrapManager(private val context: Context) {
                             output.write(buffer, 0, count)
                             digest.update(buffer, 0, count)
                             bytesRead += count
+                            windowBytes += count
                             val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 120L) {
-                                val elapsedSec = ((now - startTime).coerceAtLeast(1L)) / 1000.0
-                                val speed = (bytesRead / elapsedSec).toLong()
+                            if (now - lastEmit >= 80L) {
+                                val windowMs = (now - windowStart).coerceAtLeast(1L)
+                                val instantSpeed = (windowBytes * 1000L) / windowMs
+                                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 6L + instantSpeed * 4L) / 10L)
+                                if (windowMs >= 500L) {
+                                    windowBytes = 0L
+                                    windowStart = now
+                                }
+                                val eta = if (totalBytes > bytesRead && smoothedSpeed > 0L) {
+                                    (totalBytes - bytesRead) / smoothedSpeed
+                                } else null
                                 onPhase(
                                     BootstrapPhase.Downloading(
                                         arch = arch,
                                         bytesRead = bytesRead,
                                         totalBytes = totalBytes,
-                                        speedBytesPerSec = speed,
+                                        speedBytesPerSec = smoothedSpeed,
+                                        etaSeconds = eta,
                                         sourceUrl = url,
                                     ),
                                 )
@@ -234,97 +257,122 @@ class TermuxBootstrapManager(private val context: Context) {
         val symlinks = mutableListOf<Pair<String, String>>()
         val buffer = ByteArray(16 * 1024)
 
+        val totalZipBytes = zipFile.length().coerceAtLeast(1L)
+        var lastExtractEmit = 0L
+
         onLog("[EXTRACT] Unpacking official Termux bootstrap into staging PREFIX…")
-        ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zis ->
-            while (true) {
-                coroutineContext.ensureActive()
-                val entry = zis.nextEntry ?: break
-                val entryName = entry.name
-                if (entryName.isBlank()) {
-                    zis.closeEntry()
-                    continue
-                }
+        zipFile.inputStream().use { rawFis ->
+            ZipInputStream(BufferedInputStream(rawFis)).use { zis ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val entry = zis.nextEntry ?: break
+                    val entryName = entry.name
+                    if (entryName.isBlank()) {
+                        zis.closeEntry()
+                        continue
+                    }
 
-                if (entryName == "SYMLINKS.txt") {
-                    val content = zis.readBytes().toString(Charsets.UTF_8)
-                    val outSym = File(stagingDir, "SYMLINKS.txt")
-                    outSym.writeText(content)
-                    content.lineSequence().forEach { line ->
-                        if (line.isBlank()) return@forEach
-                        val parts = line.split("←")
-                        if (parts.size == 2) {
-                            symlinks.add(parts[0] to parts[1])
+                    if (entryName == "SYMLINKS.txt") {
+                        val content = zis.readBytes().toString(Charsets.UTF_8)
+                        val outSym = File(stagingDir, "SYMLINKS.txt")
+                        outSym.writeText(content)
+                        content.lineSequence().forEach { line ->
+                            if (line.isBlank()) return@forEach
+                            val parts = line.split("←")
+                            if (parts.size == 2) {
+                                symlinks.add(parts[0] to parts[1])
+                            }
+                        }
+                        onLog("[INFO] Found SYMLINKS.txt (${symlinks.size} symbolic links declared)")
+                        zis.closeEntry()
+                        continue
+                    }
+
+                    val targetFile = File(stagingDir, entryName)
+                    // Zip Slip protection
+                    if (!targetFile.canonicalPath.startsWith(canonicalStaging)) {
+                        zis.closeEntry()
+                        continue
+                    }
+
+                    if (entry.isDirectory) {
+                        targetFile.mkdirs()
+                    } else {
+                        targetFile.parentFile?.mkdirs()
+                        FileOutputStream(targetFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read == -1) break
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                        if (shouldBeExecutable(entryName)) {
+                            try {
+                                Os.chmod(targetFile.absolutePath, 448) // 0700 octal
+                            } catch (_: Throwable) {
+                                targetFile.setExecutable(true, true)
+                            }
+                        }
+                        extractedCount++
+                        val now = System.currentTimeMillis()
+                        if (now - lastExtractEmit >= 75L || extractedCount % 40 == 0) {
+                            val pos = try { rawFis.channel.position() } catch (_: Throwable) { 0L }
+                            onPhase(
+                                BootstrapPhase.Extracting(
+                                    arch = arch,
+                                    filesExtracted = extractedCount,
+                                    bytesProcessed = pos.coerceIn(0L, totalZipBytes),
+                                    totalZipBytes = totalZipBytes,
+                                    currentEntry = entryName,
+                                ),
+                            )
+                            lastExtractEmit = now
                         }
                     }
-                    onLog("[INFO] Found SYMLINKS.txt (${symlinks.size} symbolic links declared)")
                     zis.closeEntry()
-                    continue
                 }
-
-                val targetFile = File(stagingDir, entryName)
-                // Zip Slip protection
-                if (!targetFile.canonicalPath.startsWith(canonicalStaging)) {
-                    zis.closeEntry()
-                    continue
-                }
-
-                if (entry.isDirectory) {
-                    targetFile.mkdirs()
-                } else {
-                    targetFile.parentFile?.mkdirs()
-                    FileOutputStream(targetFile).use { fos ->
-                        while (true) {
-                            val read = zis.read(buffer)
-                            if (read == -1) break
-                            fos.write(buffer, 0, read)
-                        }
-                    }
-                    if (shouldBeExecutable(entryName)) {
-                        try {
-                            Os.chmod(targetFile.absolutePath, 448) // 0700 octal
-                        } catch (_: Throwable) {
-                            targetFile.setExecutable(true, true)
-                        }
-                    }
-                    extractedCount++
-                    if (extractedCount % 80 == 0) {
-                        onPhase(
-                            BootstrapPhase.Extracting(
-                                arch = arch,
-                                filesExtracted = extractedCount,
-                                currentEntry = entryName,
-                            ),
-                        )
-                    }
-                }
-                zis.closeEntry()
             }
         }
         onLog("[OK] Extracted $extractedCount files.")
 
-        // Create declared Termux symbolic links
+        // Create declared Termux symbolic links (rewriting any hardcoded com.termux targets)
         onLog("[LINK] Recreating ${symlinks.size} POSIX symbolic links…")
         var createdLinks = 0
-        symlinks.forEachIndexed { idx, (target, linkPath) ->
+        var rewrittenLinks = 0
+        var lastLinkEmit = 0L
+        val targetPrefix = prefixDir.absolutePath
+        val targetHome = homeDir.absolutePath
+        symlinks.forEachIndexed { idx, (rawTarget, linkPath) ->
             coroutineContext.ensureActive()
+            val target = rewriteTermuxPaths(rawTarget, targetPrefix, targetHome)
+            if (target != rawTarget) rewrittenLinks++
             val linkFile = File(stagingDir, linkPath)
             if (linkFile.canonicalPath.startsWith(canonicalStaging) || linkPath.startsWith("./") || !linkPath.contains("..")) {
                 try {
                     linkFile.parentFile?.mkdirs()
-                    if (linkFile.exists()) linkFile.delete()
+                    if (linkFile.exists() || isSymlink(linkFile)) linkFile.delete()
                     Os.symlink(target, linkFile.absolutePath)
                     createdLinks++
                 } catch (_: Throwable) {
                     // Some filesystems restrict symlinks; continue gracefully
                 }
             }
-            if (idx % 60 == 0) {
-                onPhase(BootstrapPhase.Linking(arch, createdLinks, symlinks.size))
+            val now = System.currentTimeMillis()
+            if (now - lastLinkEmit >= 60L || idx % 20 == 0 || idx == symlinks.lastIndex) {
+                onPhase(
+                    BootstrapPhase.Linking(
+                        arch = arch,
+                        symlinksCreated = createdLinks,
+                        totalSymlinks = symlinks.size,
+                        currentLink = linkPath.removePrefix("./"),
+                    ),
+                )
+                lastLinkEmit = now
             }
         }
-        onLog("[OK] Linked $createdLinks / ${symlinks.size} symlinks.")
+        onLog("[OK] Linked $createdLinks / ${symlinks.size} symlinks" + if (rewrittenLinks > 0) " ($rewrittenLinks rewritten)." else ".")
 
-        onPhase(BootstrapPhase.Configuring(arch, "Activating PREFIX and shell profiles…"))
+        onPhase(BootstrapPhase.Configuring(arch, "Activating PREFIX and rewriting Termux paths…"))
         if (prefixDir.exists()) {
             onLog("[INFO] Replacing previous PREFIX directory…")
             prefixDir.deleteRecursively()
@@ -333,7 +381,13 @@ class TermuxBootstrapManager(private val context: Context) {
             throw IllegalStateException("Could not move staged Termux PREFIX into ${prefixDir.absolutePath}")
         }
         tmpDir.mkdirs()
+
+        val patchedFiles = rewritePrefixInTextFiles(prefixDir, targetPrefix, targetHome)
+        onLog("[OK] Rewrote Termux prefix/shebang paths in $patchedFiles scripts & config files.")
+
+        writeAptConfig(arch)
         writeDefaultProfiles(arch)
+        patchMarkerFile.writeText(targetPrefix)
 
         val bashOrSh = listOf(File(prefixDir, "bin/bash"), File(prefixDir, "bin/sh")).firstOrNull { it.exists() }
         val nativeExecSupported = bashOrSh?.let { probeExec(it) } ?: false
@@ -360,6 +414,167 @@ class TermuxBootstrapManager(private val context: Context) {
         return info
     }
 
+    suspend fun ensurePatchedIfNeeded(
+        arch: TermuxArch = DeviceSpecs.detectTermuxArch(),
+        onLog: (String) -> Unit = {},
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!prefixDir.exists() || !File(prefixDir, "bin").exists()) return@withContext false
+        val targetPrefix = prefixDir.absolutePath
+        val targetHome = homeDir.absolutePath
+
+        val markerOk = patchMarkerFile.exists() &&
+            runCatching { patchMarkerFile.readText().trim() == targetPrefix }.getOrDefault(false)
+        val pkgFile = File(prefixDir, "bin/pkg")
+        val pkgNeedsPatch = pkgFile.exists() && !isSymlink(pkgFile) &&
+            runCatching { pkgFile.readText().contains("com.termux/files/") }.getOrDefault(false)
+
+        if (markerOk && !pkgNeedsPatch) return@withContext false
+
+        onLog("[PATCH] Rewriting Termux prefix & shebang paths for ${context.packageName}…")
+        val fixedLinks = rewriteExistingSymlinks(prefixDir, targetPrefix, targetHome)
+        val fixedFiles = rewritePrefixInTextFiles(prefixDir, targetPrefix, targetHome)
+        writeAptConfig(arch)
+        writeDefaultProfiles(arch, overwrite = true)
+        tmpDir.mkdirs()
+        patchMarkerFile.writeText(targetPrefix)
+        onLog("[OK] Patched $fixedFiles scripts/configs and $fixedLinks symlinks for PREFIX.")
+        true
+    }
+
+    private fun rewriteTermuxPaths(input: String, targetPrefix: String, targetHome: String): String {
+        return input
+            .replace(TERMUX_OLD_PREFIX, targetPrefix)
+            .replace(TERMUX_OLD_HOME, targetHome)
+            .replace(TERMUX_OLD_PREFIX_ALT, targetPrefix)
+            .replace(TERMUX_OLD_HOME_ALT, targetHome)
+    }
+
+    private fun isSymlink(file: File): Boolean {
+        return try {
+            val stat = Os.lstat(file.absolutePath)
+            OsConstants.S_ISLNK(stat.st_mode)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isLikelyBinary(file: File): Boolean {
+        return try {
+            file.inputStream().use { fis ->
+                val header = ByteArray(512)
+                val read = fis.read(header)
+                if (read <= 0) return false
+                // Skip ELF executables/shared libraries
+                if (read >= 4 && header[0] == 0x7F.toByte() && header[1] == 'E'.code.toByte() &&
+                    header[2] == 'L'.code.toByte() && header[3] == 'F'.code.toByte()
+                ) {
+                    return true
+                }
+                for (i in 0 until read) {
+                    if (header[i] == 0.toByte()) return true
+                }
+                false
+            }
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun rewriteExistingSymlinks(rootDir: File, targetPrefix: String, targetHome: String): Int {
+        var fixed = 0
+        rootDir.walkTopDown()
+            .onEnter { dir -> !isSymlink(dir) }
+            .forEach { file ->
+                if (!isSymlink(file)) return@forEach
+                try {
+                    val currentTarget = Os.readlink(file.absolutePath)
+                    val newTarget = rewriteTermuxPaths(currentTarget, targetPrefix, targetHome)
+                    if (newTarget != currentTarget) {
+                        file.delete()
+                        Os.symlink(newTarget, file.absolutePath)
+                        fixed++
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        return fixed
+    }
+
+    private fun rewritePrefixInTextFiles(rootDir: File, targetPrefix: String, targetHome: String): Int {
+        var patchedCount = 0
+        rootDir.walkTopDown()
+            .onEnter { dir -> !isSymlink(dir) }
+            .forEach { file ->
+                if (isSymlink(file) || !file.isFile) return@forEach
+                if (file.name == patchMarkerFile.name || file.name == "SYMLINKS.txt") return@forEach
+                val len = file.length()
+                if (len <= 0L || len > MAX_PATCH_FILE_BYTES) return@forEach
+                if (isLikelyBinary(file)) return@forEach
+
+                val text = try {
+                    file.readText(Charsets.UTF_8)
+                } catch (_: Throwable) {
+                    return@forEach
+                }
+                if (!text.contains("com.termux/files/")) return@forEach
+
+                val updated = rewriteTermuxPaths(text, targetPrefix, targetHome)
+                if (updated == text) return@forEach
+
+                val savedMode = try {
+                    Os.lstat(file.absolutePath).st_mode and 511 // 0777
+                } catch (_: Throwable) {
+                    -1
+                }
+                try {
+                    file.writeText(updated, Charsets.UTF_8)
+                    if (savedMode >= 0) {
+                        Os.chmod(file.absolutePath, savedMode)
+                    } else if (shouldBeExecutable(file.relativeTo(rootDir).path)) {
+                        Os.chmod(file.absolutePath, 448)
+                    }
+                    patchedCount++
+                } catch (_: Throwable) {
+                }
+            }
+        return patchedCount
+    }
+
+    private fun writeAptConfig(arch: TermuxArch) {
+        val p = prefixDir.absolutePath
+        val aptDir = File(prefixDir, "etc/apt")
+        val aptConfD = File(aptDir, "apt.conf.d")
+        val stateDir = File(prefixDir, "var/lib/apt")
+        val cacheDir = File(prefixDir, "var/cache/apt")
+        val logDir = File(prefixDir, "var/log/apt")
+        val dpkgDir = File(prefixDir, "var/lib/dpkg")
+        listOf(aptConfD, File(stateDir, "lists/partial"), File(cacheDir, "archives/partial"), logDir, dpkgDir).forEach {
+            if (!it.exists()) it.mkdirs()
+        }
+        val caCert = File(prefixDir, "etc/tls/cert.pem").absolutePath
+        val configContent = """
+            // Generated by Terminal Pro for ${context.packageName}
+            APT::Architecture "${arch.zipArch}";
+            Dir "$p/";
+            Dir::State "var/lib/apt/";
+            Dir::State::status "$p/var/lib/dpkg/status";
+            Dir::Cache "var/cache/apt/";
+            Dir::Etc "etc/apt/";
+            Dir::Log "var/log/apt/";
+            Dir::Bin::dpkg "$p/bin/dpkg";
+            Dir::Bin::methods "$p/lib/apt/methods";
+            Dir::Bin::apt-get "$p/bin/apt-get";
+            Dir::Bin::apt-cache "$p/bin/apt-cache";
+            Dir::Bin::apt-key "$p/bin/apt-key";
+            DPkg::Options:: "--admindir=$p/var/lib/dpkg";
+            Acquire::https::CaInfo "$caCert";
+            Acquire::Retries "3";
+        """.trimIndent() + "\n"
+
+        runCatching { File(aptDir, "apt.conf").writeText(configContent, Charsets.UTF_8) }
+        runCatching { File(aptConfD, "00-terminal-pro.conf").writeText(configContent, Charsets.UTF_8) }
+    }
+
     private fun shouldBeExecutable(entryName: String): Boolean {
         return entryName.startsWith("bin/") ||
             entryName.startsWith("libexec/") ||
@@ -368,21 +583,27 @@ class TermuxBootstrapManager(private val context: Context) {
             entryName.endsWith(".sh")
     }
 
-    private fun writeDefaultProfiles(arch: TermuxArch) {
+    private fun writeDefaultProfiles(arch: TermuxArch, overwrite: Boolean = false) {
+        val p = prefixDir.absolutePath
         val bashrc = File(homeDir, ".bashrc")
-        if (!bashrc.exists()) {
+        if (overwrite || !bashrc.exists()) {
             bashrc.writeText(
                 """
                 # Terminal Pro · Official Termux Environment
                 # Package: ${context.packageName}
                 # Arch: ${arch.zipArch}
-                export PREFIX="${prefixDir.absolutePath}"
+                export PREFIX="$p"
                 export HOME="${homeDir.absolutePath}"
                 export TMPDIR="${tmpDir.absolutePath}"
                 export TERM="xterm-256color"
                 export LANG="en_US.UTF-8"
-                export PATH="${prefixDir.absolutePath}/bin:/system/bin:/system/xbin"
-                export LD_LIBRARY_PATH="${prefixDir.absolutePath}/lib"
+                export PATH="$p/bin:/system/bin:/system/xbin"
+                export LD_LIBRARY_PATH="$p/lib"
+                export APT_CONFIG="$p/etc/apt/apt.conf"
+                export DPKG_ADMINDIR="$p/var/lib/dpkg"
+                export SSL_CERT_FILE="$p/etc/tls/cert.pem"
+                export CURL_CA_BUNDLE="$p/etc/tls/cert.pem"
+                export TERMINFO="$p/share/terminfo"
                 alias ll='ls -la'
                 alias la='ls -a'
                 alias cls='clear'

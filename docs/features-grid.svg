@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A0E14"/>
+      <stop offset="100%" stop-color="#0F1722"/>
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#141C27"/>
+      <stop offset="100%" stop-color="#0E141C"/>
+    </linearGradient>
+    <linearGradient id="accentGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#39D353"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="960" height="400" rx="18" fill="url(#bgGrad)" stroke="#1E2B3A" stroke-width="1.5"/>
+
+  <!-- Section header -->
+  <circle cx="38" cy="36" r="5" fill="#39D353" filter="url(#softGlow)"/>
+  <text x="54" y="41" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#39D353" letter-spacing="2">CORE CAPABILITIES</text>
+  <line x1="230" y1="36" x2="926" y2="36" stroke="#1E2B3A" stroke-width="1"/>
+
+  <!-- Card 1 -->
+  <g transform="translate(30, 62)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#39D353"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#10291B" stroke="#39D353" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#39D353">&gt;_</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">Real-Time Bootstrap</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#39D353">auto-install · sha-256</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Streams official termux-packages</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">with live speed, ETA, Zip-Slip safe</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">extraction &amp; POSIX symlinks.</text>
+  </g>
+
+  <!-- Card 2 -->
+  <g transform="translate(337, 62)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#22D3EE"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#0D2530" stroke="#22D3EE" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#22D3EE">s/</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">Prefix Auto-Patcher</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#22D3EE">shebangs · apt.conf</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Rewrites hardcoded com.termux</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">paths in scripts, configs &amp; links</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">so pkg &amp; bash run smoothly.</text>
+  </g>
+
+  <!-- Card 3 -->
+  <g transform="translate(644, 62)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#A78BFA"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#1F1836" stroke="#A78BFA" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#A78BFA">[]</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">Multi-Session Tabs</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#A78BFA">ProcessBuilder · ^C</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Run multiple independent shells,</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Tab-complete files &amp; built-ins,</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">and interrupt jobs with Ctrl+C.</text>
+  </g>
+
+  <!-- Card 4 -->
+  <g transform="translate(30, 228)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#FBBF24"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#2E230B" stroke="#FBBF24" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="15" font-weight="700" fill="#FBBF24">24b</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">TrueColor ANSI + 6 Themes</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#FBBF24">16 · 256 · RGB SGR</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Hot-swap Phosphor, Dracula,</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Monokai Pro, Amber CRT, Nord,</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">and Solarized Light themes.</text>
+  </g>
+
+  <!-- Card 5 -->
+  <g transform="translate(337, 228)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#FB7185"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#2E131D" stroke="#FB7185" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#FB7185">^K</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">Extra Keys &amp; Snippets</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#FB7185">ESC · TAB · CTRL · ALT</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Two-row classic Termux key bar,</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">pinch-to-zoom JetBrains Mono, and</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">persistent DataStore snippets.</text>
+  </g>
+
+  <!-- Card 6 -->
+  <g transform="translate(644, 228)">
+    <rect width="286" height="148" rx="12" fill="url(#cardGrad)" stroke="#233244" stroke-width="1.2"/>
+    <rect width="286" height="3" rx="2" fill="#34D399"/>
+    <rect x="20" y="22" width="38" height="38" rx="9" fill="#0E2921" stroke="#34D399" stroke-opacity="0.4"/>
+    <text x="39" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="15" font-weight="700" fill="#34D399">CI</text>
+    <text x="72" y="38" font-family="Inter, system-ui, sans-serif" font-size="15" font-weight="700" fill="#E6EDF3">Zero-Touch APK CI/CD</text>
+    <text x="72" y="55" font-family="ui-monospace, monospace" font-size="11" fill="#34D399">JDK 17 · GitHub Actions</text>
+    <text x="20" y="88" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">Builds direct installable APKs on</text>
+    <text x="20" y="106" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">every push or tag using Ubuntu's</text>
+    <text x="20" y="124" font-family="Inter, system-ui, sans-serif" font-size="12.5" fill="#9BAEC8">preinstalled Android SDK cleanly.</text>
+  </g>
+</svg>
